@@ -58,7 +58,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          ./gradlew :app:assembleDebug --stacktrace --no-daemon --warning-mode all 2>&1 | tee build.log
+          ./gradlew :app:testDebugUnitTest --tests "com.example.live.LiveProtocolTest" :app:assembleDebug --stacktrace --no-daemon --warning-mode all 2>&1 | tee build.log
 
       - name: Upload Gradle failure log
         if: failure()
@@ -74,3 +74,4 @@ jobs:
           name: app-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           retention-days: 7
+

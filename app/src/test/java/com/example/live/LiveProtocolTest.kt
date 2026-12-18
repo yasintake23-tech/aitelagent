@@ -1,0 +1,37 @@
+package com.example.live
+
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.json.JSONArray
+import org.json.JSONObject
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class LiveProtocolTest {
+    @Test fun setupUsesOneModelAndNativeAudio() {
+        val setup = LiveProtocol.setup().getJSONObject("setup")
+        assertEquals("models/" + LiveProtocol.MODEL, setup.getString("model"))
+        assertEquals("AUDIO", setup.getJSONObject("generationConfig").getJSONArray("responseModalities").getString(0))
+        assertTrue(setup.has("inputAudioTranscription"))
+        assertTrue(setup.has("outputAudioTranscription"))
+        val defs = setup.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations")
+        val names = (0 until defs.length()).map { defs.getJSONObject(it).getString("name") }.toSet()
+        assertEquals(setOf("read_screen", "click_node", "type_text", "navigate", "open_app"), names)
+    }
+    @Test fun realtimeInputsUseSeparateAudioVideoAndText() {
+        val audio = LiveProtocol.media("audio", "audio/pcm;rate=16000", "AA==").getJSONObject("realtimeInput")
+        assertEquals("audio/pcm;rate=16000", audio.getJSONObject("audio").getString("mimeType"))
+        val video = LiveProtocol.media("video", "image/jpeg", "AA==").getJSONObject("realtimeInput")
+        assertEquals("image/jpeg", video.getJSONObject("video").getString("mimeType"))
+        assertEquals("merhaba", LiveProtocol.text("merhaba").getJSONObject("realtimeInput").getString("text"))
+    }
+    @Test fun toolResponsePreservesIdentityAndFailure() {
+        val calls = JSONArray().put(json("id" to "call-1", "name" to "click_node", "response" to json("ok" to false)))
+        val response = LiveProtocol.response(calls).getJSONObject("toolResponse").getJSONArray("functionResponses").getJSONObject(0)
+        assertEquals("call-1", response.getString("id"))
+        assertFalse(response.getJSONObject("response").getBoolean("ok"))
+    }
+}

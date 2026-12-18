@@ -1,106 +1,222 @@
 package com.example
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionConfig
+import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.viewModels
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.Surface
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.live.GeminiLiveService
+import com.example.live.LiveKeyStore
 import com.example.service.AiDeviceAccessibilityService
-import com.example.ui.awakening.AwakeningScreen
-import com.example.ui.MainAssistantScreen
-import com.example.ui.theme.MyApplicationTheme
-import com.example.ui.theme.PureWhite
-import com.example.ui.viewmodel.AssistantViewModel
+import com.example.data.security.AgentLogStore
 
 class MainActivity : ComponentActivity() {
-
-    private val viewModel: AssistantViewModel by viewModels()
+    private lateinit var keys: LiveKeyStore
+    private var hasKey by mutableStateOf(false)
+    private var accessibility by mutableStateOf(false)
+    private var permissionError by mutableStateOf("")
+    private var requestedShare = false
+    private var requestedControl = false
+    private val recordPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) continueStart() else permissionError = "Canlı konuşma için mikrofon izni gerekli."
+    }
+    private val capturePermission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val data = result.data
+        if (result.resultCode == RESULT_OK && data != null) launchSession(data)
+        else permissionError = "Ekran paylaşımı iptal edildi."
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        keys = LiveKeyStore(this)
+        hasKey = keys.load().isNotBlank()
+        requestedShare = savedInstanceState?.getBoolean("share") ?: false
+        requestedControl = savedInstanceState?.getBoolean("control") ?: false
         enableEdgeToEdge()
         setContent {
-            MyApplicationTheme {
-                val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = PureWhite
-                ) {
-                    val isAwakened = uiState.profile?.isAwakened == true
-
-                    Crossfade(
-                        targetState = isAwakened,
-                        animationSpec = tween(800),
-                        label = "main_screen_crossfade"
-                    ) { awakened ->
-                        if (awakened) {
-                            MainAssistantScreen(
-                                uiState = uiState,
-                                onSendMessage = { prompt -> viewModel.sendMessage(prompt) },
-                                onStartVoiceListening = { viewModel.startContinuousVoiceListening() },
-                                onStopVoiceListening = { viewModel.stopContinuousVoiceListening() },
-                                onToggleVoiceListening = { viewModel.toggleContinuousVoiceListening() },
-                                onToggleContinuousMode = { viewModel.toggleContinuousVoiceListening() },
-                                onStartExploration = { minutes -> viewModel.startAutonomousDeviceControl(minutes) },
-                                onStopAgentControl = { AiDeviceAccessibilityService.instance?.stopAgentControl() },
-                                onRefreshLiveScreen = { viewModel.refreshLiveScreen() },
-                                onCaptureScreenshot = { viewModel.captureLiveScreenshot() },
-                                onNodeClick = { node ->
-                                    viewModel.performVirtualTap(
-                                        node.bounds.centerX().toFloat(),
-                                        node.bounds.centerY().toFloat(),
-                                        node.text.ifBlank { node.contentDescription.ifBlank { node.viewId } }
-                                    )
-                                },
-                                onActionHome = { viewModel.performGlobalAction("ana sayfa") },
-                                onActionBack = { viewModel.performGlobalAction("geri") },
-                                onActionSwipeDown = { viewModel.performVirtualSwipe(true) },
-                                onActionSwipeUp = { viewModel.performVirtualSwipe(false) },
-                                onActionReadScreen = { viewModel.handleSpokenCommand("ekranı oku") },
-                                onAddMemory = { cat, key, value -> viewModel.addManualMemory(cat, key, value) },
-                                onDeleteMemory = { id -> viewModel.deleteMemory(id) },
-                                onUpdateTone = { tone -> viewModel.updatePersonalityTone(tone) },
-                                onUpdateAiName = { name -> viewModel.updateAiName(name) },
-                                onUpdateUserName = { name -> viewModel.updateUserName(name) },
-                                onUpdateApiKey = { key -> viewModel.updateCustomApiKey(key) },
-                                onUpdateProvider = { providerId -> viewModel.updatePreferredProvider(providerId) },
-                                onUpdateSelectedModel = { model -> viewModel.updateSelectedModel(model) },
-                                onUpdateMultiBrainArchitecture = { architecture -> viewModel.updateMultiBrainArchitecture(architecture) },
-                                onClearChatHistory = { viewModel.clearChatHistory() },
-                                onReplayAwakening = { viewModel.replayAwakening() },
-                                onRefreshPermissions = { viewModel.checkAccessibilityStatus() },
-                                onClearError = { viewModel.clearError() },
-                                onLoadDiagnosticLogs = { viewModel.loadDiagnosticLogs() },
-                                onClearDiagnosticLogs = { viewModel.clearDiagnosticLogs() }
-                            )
-                        } else {
-                            AwakeningScreen(
-                                availableProviders = viewModel.availableProviders,
-                                onValidateCredentials = { providerId, key ->
-                                    viewModel.validateCredentials(providerId, key)
-                                },
-                                onAwakeningComplete = { aiName, userName, tone, expectation, providerId, apiKey, architecture, apiKeys ->
-                                    viewModel.completeAwakening(aiName, userName, tone, expectation, providerId, apiKey, architecture, apiKeys)
-                                }
-                            )
+            MaterialTheme(colorScheme = darkColorScheme(
+                primary = Color(0xFFADC8FF), onPrimary = Color(0xFF102749),
+                background = Color(0xFF101319), surface = Color(0xFF191E27),
+                onSurface = Color(0xFFE8EAF0), onBackground = Color(0xFFE8EAF0)
+            )) {
+                val state by GeminiLiveService.state.collectAsState()
+                var changeKey by remember { mutableStateOf(false) }
+                var keyInput by remember { mutableStateOf("") }
+                var prompt by remember { mutableStateOf("") }
+                var control by remember { mutableStateOf(false) }
+                var showLogs by remember { mutableStateOf(false) }
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()
+                        .verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Lumina", fontSize = 29.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Gemini Live", color = Color(0xFFADC8FF), fontSize = 13.sp)
+                            }
+                            if (hasKey && !changeKey) IconButton(enabled = !state.active, onClick = { changeKey = true; keyInput = "" }) {
+                                Icon(Icons.Default.Settings, "Gemini API ayarları")
+                            }
                         }
+                        Spacer(Modifier.height(28.dp))
+                        Box(Modifier.size(144.dp).background(Brush.radialGradient(listOf(
+                            if (state.connected) Color(0xFF97C1FF) else Color(0xFF657DAB),
+                            Color(0xFF2D416C), Color(0xFF191E27))), CircleShape),
+                            contentAlignment = Alignment.Center) {
+                            Icon(if (state.sharing) Icons.Default.Visibility else Icons.Default.Mic,
+                                contentDescription = null, modifier = Modifier.size(52.dp), tint = Color.White)
+                        }
+                        Spacer(Modifier.height(24.dp))
+                        if (!hasKey || changeKey) {
+                            Text("Gemini API anahtarını ekle", style = MaterialTheme.typography.headlineSmall)
+                            Spacer(Modifier.height(12.dp))
+                            OutlinedTextField(value = keyInput, onValueChange = { keyInput = it },
+                                modifier = Modifier.fillMaxWidth(), label = { Text("Gemini API anahtarı") },
+                                singleLine = true, visualTransformation = PasswordVisualTransformation())
+                            Spacer(Modifier.height(12.dp))
+                            Button(modifier = Modifier.fillMaxWidth(), enabled = keyInput.trim().length >= 10, onClick = {
+                                runCatching { keys.save(keyInput); hasKey = true; changeKey = false; keyInput = ""; permissionError = "" }
+                                    .onFailure { permissionError = "Anahtar güvenli şekilde kaydedilemedi." }
+                            }) { Text("Kaydet ve devam et") }
+                            TextButton(onClick = {
+                                runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://aistudio.google.com/apikey"))) }
+                            }) { Text("Gemini API anahtarı al") }
+                            if (hasKey) TextButton(onClick = { changeKey = false; keyInput = "" }) { Text("Vazgeç") }
+                        } else {
+                            Text(state.status, style = MaterialTheme.typography.titleLarge)
+                            Text(if (state.connected) "Bağlandı" else "Tek model · " + com.example.live.LiveProtocol.MODEL,
+                                color = Color(0xFFA9B2C3), fontSize = 13.sp)
+                            Spacer(Modifier.height(24.dp))
+                            if (!state.active) {
+                                Button(modifier = Modifier.fillMaxWidth().height(54.dp), onClick = { begin(false, false) }) {
+                                    Icon(Icons.Default.Mic, null); Spacer(Modifier.width(10.dp)); Text("Canlı konuş")
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                OutlinedButton(modifier = Modifier.fillMaxWidth().height(54.dp), onClick = { begin(true, control) }) {
+                                    Icon(Icons.Default.Visibility, null); Spacer(Modifier.width(10.dp)); Text("Ekranımı paylaş")
+                                }
+                                Spacer(Modifier.height(16.dp))
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("Cihaz kontrolüne izin ver")
+                                        Text("Sadece ekran paylaşımı sırasında", color = Color(0xFFA9B2C3), fontSize = 12.sp)
+                                    }
+                                    Switch(checked = control, onCheckedChange = {
+                                        control = it
+                                        if (it && !accessibility) startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                                    })
+                                }
+                                if (control && !accessibility) TextButton(onClick = { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
+                                    Text("Erişilebilirlik iznini aç")
+                                }
+                                Text("Ekran ve ses Gemini'ye iletilir. Ödeme, parola ve hassas işlemleri kendin yap.",
+                                    color = Color(0xFFA9B2C3), fontSize = 12.sp)
+                            } else {
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    OutlinedButton(onClick = { GeminiLiveService.toggleMicrophone() }) {
+                                        Text(if (state.mic) "Sustur" else "Mikrofonu aç")
+                                    }
+                                    Button(onClick = { stopSession() }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC54F58), contentColor = Color.White)) {
+                                        Icon(Icons.Default.Stop, null); Spacer(Modifier.width(6.dp)); Text("Durdur")
+                                    }
+                                }
+                                if (state.sharing) Text(if (state.control) "Ekran paylaşımı · Kontrol açık" else "Ekran paylaşımı · Salt izleme",
+                                    color = Color(0xFFADC8FF), modifier = Modifier.padding(top = 12.dp))
+                                Spacer(Modifier.height(20.dp))
+                                OutlinedTextField(value = prompt, onValueChange = { prompt = it },
+                                    modifier = Modifier.fillMaxWidth(), label = { Text("Gemini'ye yaz") }, enabled = state.connected,
+                                    trailingIcon = { IconButton(enabled = state.connected && prompt.isNotBlank(), onClick = {
+                                        GeminiLiveService.sendText(prompt); prompt = ""
+                                    }) { Icon(Icons.Default.Send, "Gönder") } })
+                            }
+                            if (state.userText.isNotBlank() || state.assistantText.isNotBlank()) {
+                                Spacer(Modifier.height(24.dp))
+                                Card(Modifier.fillMaxWidth()) {
+                                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (state.userText.isNotBlank()) {
+                                            Text("Sen", fontSize = 12.sp, color = Color(0xFFA9B2C3)); Text(state.userText)
+                                        }
+                                        if (state.assistantText.isNotBlank()) {
+                                            Text("Lumina", fontSize = 12.sp, color = Color(0xFFADC8FF)); Text(state.assistantText)
+                                        }
+                                    }
+                                }
+                            }
+                            TextButton(onClick = { showLogs = true }) { Text("Tanılama kayıtları") }
+                        }
+                        if (permissionError.isNotBlank()) Text(permissionError, color = MaterialTheme.colorScheme.error)
                     }
+                }
+                if (showLogs) {
+                    val logs = remember { AgentLogStore.read(this@MainActivity).filter { it.tag == "GeminiLive" }.take(40) }
+                    AlertDialog(onDismissRequest = { showLogs = false }, title = { Text("Tanılama") },
+                        text = { Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
+                            if (logs.isEmpty()) Text("Henüz kayıt yok.")
+                            logs.forEach { Text(AgentLogStore.formatTimestamp(it.timestamp) + " · " + it.level + " · " + it.message,
+                                modifier = Modifier.padding(bottom = 8.dp), fontSize = 12.sp) }
+                        } }, confirmButton = { TextButton(onClick = { showLogs = false }) { Text("Kapat") } })
                 }
             }
         }
     }
-
     override fun onResume() {
         super.onResume()
-        viewModel.checkAccessibilityStatus()
+        accessibility = AiDeviceAccessibilityService.isAccessibilityEnabled(this)
+    }
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("share", requestedShare)
+        outState.putBoolean("control", requestedControl)
+        super.onSaveInstanceState(outState)
+    }
+    private fun begin(share: Boolean, control: Boolean) {
+        if (GeminiLiveService.state.value.active) return
+        permissionError = ""
+        if (share && control && !AiDeviceAccessibilityService.isAccessibilityEnabled(this)) {
+            permissionError = "Cihaz kontrolü için erişilebilirlik iznini açın."; return
+        }
+        requestedShare = share; requestedControl = control
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) continueStart()
+        else recordPermission.launch(Manifest.permission.RECORD_AUDIO)
+    }
+    private fun continueStart() {
+        if (!requestedShare) { launchSession(null); return }
+        val manager = getSystemService(MediaProjectionManager::class.java)
+        val intent = if (Build.VERSION.SDK_INT >= 34) manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+            else manager.createScreenCaptureIntent()
+        capturePermission.launch(intent)
+    }
+    private fun launchSession(data: Intent?) {
+        val intent = Intent(this, GeminiLiveService::class.java).setAction(GeminiLiveService.START)
+            .putExtra(GeminiLiveService.EXTRA_CONTROL, requestedControl && data != null)
+        if (data != null) intent.putExtra(GeminiLiveService.EXTRA_PROJECTION, data)
+        runCatching { if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent) }
+            .onFailure { permissionError = "Canlı servis başlatılamadı." }
+    }
+    private fun stopSession() {
+        startService(Intent(this, GeminiLiveService::class.java).setAction(GeminiLiveService.STOP))
     }
 }
