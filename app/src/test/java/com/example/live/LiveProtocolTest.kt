@@ -19,7 +19,20 @@ class LiveProtocolTest {
         assertTrue(setup.has("outputAudioTranscription"))
         val defs = setup.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations")
         val names = (0 until defs.length()).map { defs.getJSONObject(it).getString("name") }.toSet()
-        assertEquals(setOf("read_screen", "click_node", "type_text", "navigate", "open_app"), names)
+        assertEquals(setOf("read_screen", "click_node", "type_text", "navigate", "open_app", "list_apps", "submit_search", "finish_task"), names)
+    }
+    @Test fun controlModeIsExplicitInSetup() {
+        val enabled = LiveProtocol.setup(true).getJSONObject("setup").getJSONObject("systemInstruction").getJSONArray("parts").getJSONObject(0).getString("text")
+        val disabled = LiveProtocol.setup(false).getJSONObject("setup").getJSONObject("systemInstruction").getJSONArray("parts").getJSONObject(0).getString("text")
+        assertTrue(enabled.contains("ETKİN"))
+        assertTrue(disabled.contains("KAPALI"))
+    }
+    @Test fun normalSearchAndNumbersAreNotFinancialActions() {
+        val guard = com.example.agent.brain.SafetyGuardian
+        assertTrue(guard.evaluateAction("CLICK_NODE", "Ara").allowed)
+        assertTrue(guard.evaluateAction("CLICK_NODE", "Video 2026").allowed)
+        assertFalse(guard.evaluateAction("CLICK_NODE", "Ödeme yap 100 TL").allowed)
+        assertFalse(guard.evaluateAction("CLICK_NODE", "Satın al").allowed)
     }
     @Test fun realtimeInputsUseSeparateAudioVideoAndText() {
         val audio = LiveProtocol.media("audio", "audio/pcm;rate=16000", "AA==").getJSONObject("realtimeInput")

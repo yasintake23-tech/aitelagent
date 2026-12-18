@@ -67,7 +67,7 @@ class MainActivity : ComponentActivity() {
                 var changeKey by remember { mutableStateOf(false) }
                 var keyInput by remember { mutableStateOf("") }
                 var prompt by remember { mutableStateOf("") }
-                var control by remember { mutableStateOf(false) }
+                 
                 var showLogs by remember { mutableStateOf(false) }
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()
@@ -112,25 +112,18 @@ class MainActivity : ComponentActivity() {
                                 color = Color(0xFFA9B2C3), fontSize = 13.sp)
                             Spacer(Modifier.height(24.dp))
                             if (!state.active) {
-                                Button(modifier = Modifier.fillMaxWidth().height(54.dp), onClick = { begin(false, false) }) {
-                                    Icon(Icons.Default.Mic, null); Spacer(Modifier.width(10.dp)); Text("Canlı konuş")
+                                Button(modifier = Modifier.fillMaxWidth().height(54.dp), onClick = { begin(true, true) }) {
+                                    Icon(Icons.Default.PlayArrow, null); Spacer(Modifier.width(10.dp)); Text("Otonom cihaz görevi")
                                 }
+                                Text("Gemini ekranı görür ve izin verdiğin işlemleri gerçekleştirir.", color = Color(0xFFA9B2C3), fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
                                 Spacer(Modifier.height(10.dp))
-                                OutlinedButton(modifier = Modifier.fillMaxWidth().height(54.dp), onClick = { begin(true, control) }) {
-                                    Icon(Icons.Default.Visibility, null); Spacer(Modifier.width(10.dp)); Text("Ekranımı paylaş")
+                                OutlinedButton(modifier = Modifier.fillMaxWidth().height(50.dp), onClick = { begin(false, false) }) {
+                                    Icon(Icons.Default.Mic, null); Spacer(Modifier.width(10.dp)); Text("Sadece canlı konuş")
                                 }
-                                Spacer(Modifier.height(16.dp))
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text("Cihaz kontrolüne izin ver")
-                                        Text("Sadece ekran paylaşımı sırasında", color = Color(0xFFA9B2C3), fontSize = 12.sp)
-                                    }
-                                    Switch(checked = control, onCheckedChange = {
-                                        control = it
-                                        if (it && !accessibility) startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                                    })
+                                OutlinedButton(modifier = Modifier.fillMaxWidth().height(50.dp), onClick = { begin(true, false) }) {
+                                    Icon(Icons.Default.Visibility, null); Spacer(Modifier.width(10.dp)); Text("Sadece ekranı paylaş")
                                 }
-                                if (control && !accessibility) TextButton(onClick = { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
+                                if (!accessibility) TextButton(onClick = { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
                                     Text("Erişilebilirlik iznini aç")
                                 }
                                 Text("Ekran ve ses Gemini'ye iletilir. Ödeme, parola ve hassas işlemleri kendin yap.",
@@ -148,7 +141,7 @@ class MainActivity : ComponentActivity() {
                                     color = Color(0xFFADC8FF), modifier = Modifier.padding(top = 12.dp))
                                 Spacer(Modifier.height(20.dp))
                                 OutlinedTextField(value = prompt, onValueChange = { prompt = it },
-                                    modifier = Modifier.fillMaxWidth(), label = { Text("Gemini'ye yaz") }, enabled = state.connected,
+                                    modifier = Modifier.fillMaxWidth(), label = { Text(if (state.control) "Görev yaz • Örn. YouTube'u aç" else "Gemini'ye yaz") }, enabled = state.connected,
                                     trailingIcon = { IconButton(enabled = state.connected && prompt.isNotBlank(), onClick = {
                                         GeminiLiveService.sendText(prompt); prompt = ""
                                     }) { Icon(Icons.Default.Send, "Gönder") } })
@@ -196,7 +189,8 @@ class MainActivity : ComponentActivity() {
         if (GeminiLiveService.state.value.active) return
         permissionError = ""
         if (share && control && !AiDeviceAccessibilityService.isAccessibilityEnabled(this)) {
-            permissionError = "Cihaz kontrolü için erişilebilirlik iznini açın."; return
+            permissionError = "Lumina erişilebilirlik iznini açıp dönün ve Otonom cihaz görevi düğmesine tekrar basın."
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); return
         }
         requestedShare = share; requestedControl = control
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) continueStart()

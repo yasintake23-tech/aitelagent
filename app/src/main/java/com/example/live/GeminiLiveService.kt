@@ -94,6 +94,27 @@ class GeminiLiveService : Service() {
     private var toolJob: Job? = null
     private val audioQueue = Channel<ByteArray>(64)
     private var newTurn = true
+    private var taskActive = false
+    private var taskFinished = false
+    private var taskEpoch = 0L
+    private var taskCalls = 0
+    private var continuations = 0
+    private var userCommand = ""
+    private fun isDeviceTask(text: String): Boolean {
+        val lower = text.lowercase(java.util.Locale("tr", "TR"))
+        return Regex("""(?:^|[\s,])(?:aç|gir|git|bul|ara|arat|yaz|dokun|bas|kaydır|çevir|oku|göster|seç|başlat|kapat|izle|oynat|çalıştır|görev|yap)(?:[\s,.!?]|$)""").containsMatchIn(lower) ||
+            listOf("açar mısın", "girer misin", "arar mısın", "yazar mısın", "yapabilir misin", "açmanı", "girmeni", "bulmanı").any { lower.contains(it) }
+    }
+    private fun beginUserTurn(command: String) {
+        toolJob?.cancel()
+        taskEpoch++
+        taskCalls = 0
+        continuations = 0
+        taskFinished = false
+        userCommand = command
+        taskActive = mutableState.value.control && isDeviceTask(command)
+        if (::tools.isInitialized) tools.resetTask()
+    }
     private var startedAt = 0L
     private var toolCount = 0
     private var frameCount = 0
@@ -128,7 +149,7 @@ class GeminiLiveService : Service() {
             val control = projectionActive && intent.getBooleanExtra(EXTRA_CONTROL, false)
             mutableState.value = mutableState.value.copy(sharing = projectionActive, control = control)
             tools = LiveDeviceTools(this) { running && ready && projectionActive && mutableState.value.control &&
-                frameAt > 0L && !getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked && SystemClock.elapsedRealtime() - frameAt < 15000 }
+                !getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked }
             connect(key)
         } catch (_: Exception) {
             finish("Canlı oturum başlatılamadı. İzinleri kontrol edin.")
@@ -153,7 +174,7 @@ class GeminiLiveService : Service() {
             .toHttpUrl().newBuilder().addQueryParameter("key", key).build()
         socket = client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (running) webSocket.send(LiveProtocol.setup().toString()) else webSocket.cancel()
+                if (running) webSocket.send(LiveProtocol.setup(mutableState.value.control).toString()) else webSocket.cancel()
             }
             override fun onMessage(webSocket: WebSocket, text: String) {
                 scope.launch { if (running) handle(text) }
@@ -178,7 +199,8 @@ class GeminiLiveService : Service() {
         if (!ready || prompt.isBlank()) return
         val value = prompt.trim().take(4000)
         if (value.lowercase() in setOf("dur", "durdur", "iptal")) { finish("Oturum durduruldu"); return }
-        mutableState.value = mutableState.value.copy(userText = value, assistantText = "", status = "Gemini düşünüyor…")
+        beginUserTurn(value)
+        mutableState.value = mutableState.value.copy(userText = value, assistantText = "", status = if (taskActive) "Görev başlatılıyor…" else "Gemini düşünüyor…")
         newTurn = false
         if (!send(LiveProtocol.text(value))) finish("Mesaj gönderilemedi.")
     }
@@ -211,11 +233,13 @@ class GeminiLiveService : Service() {
         }
         val content = message.optJSONObject("serverContent")
         if (content != null) {
-            if (content.optBoolean("interrupted")) { drainPlayback(); toolJob?.cancel(); newTurn = true }
+            if (content.optBoolean("interrupted")) { drainPlayback(); toolJob?.cancel(); taskActive = false; taskEpoch++; newTurn = true }
             val input = content.optJSONObject("inputTranscription")?.optString("text").orEmpty()
             if (input.isNotBlank()) {
-                if (newTurn) { mutableState.value = mutableState.value.copy(userText = "", assistantText = ""); newTurn = false }
+                if (newTurn) { beginUserTurn(""); mutableState.value = mutableState.value.copy(userText = "", assistantText = ""); newTurn = false }
                 mutableState.value = mutableState.value.copy(userText = (mutableState.value.userText + input).takeLast(3000))
+                userCommand = mutableState.value.userText
+                if (!taskFinished && mutableState.value.control && isDeviceTask(userCommand)) taskActive = true
                 val spoken = mutableState.value.userText.trim().trimEnd('.', '!', '?').lowercase(java.util.Locale("tr"))
                 if (spoken in setOf("dur", "durdur", "iptal", "oturumu durdur")) { finish("Sesli komutla durduruldu."); return }
             }
@@ -231,29 +255,68 @@ class GeminiLiveService : Service() {
                 }
             }
             if (content.optBoolean("turnComplete")) {
-                newTurn = true; mutableState.value = mutableState.value.copy(status = "Canlı • Dinliyor")
+                if (taskActive && !taskFinished && continuations < 3 && taskCalls < 60 && mutableState.value.control) {
+                    val epoch = taskEpoch
+                    continuations++
+                    mutableState.value = mutableState.value.copy(status = "Görev sürüyor • adım " + taskCalls)
+                    scope.launch {
+                        delay(350)
+                        if (running && ready && taskEpoch == epoch && taskActive && !taskFinished) {
+                            send(LiveProtocol.text("Önceki kullanıcı görevini sürdür. Ekranı yeniden okuyarak kalan güvenli adımları araçlarla tamamla. Sonucu finish_task ile bildir."))
+                        }
+                    }
+                } else {
+                    if (taskActive && !taskFinished) log("Görev ilerleme sınırına ulaştı.", "WARN")
+                    taskActive = false
+                    newTurn = true
+                    mutableState.value = mutableState.value.copy(status = if (taskFinished) "Görev sonlandı • Dinliyor" else "Canlı • Dinliyor")
+                }
             }
         }
         val calls = message.optJSONObject("toolCall")?.optJSONArray("functionCalls") ?: return
+        val requestEpoch = taskEpoch
         toolJob = scope.launch {
             toolLock.withLock {
                 val responses = JSONArray()
                 for (i in 0 until calls.length()) {
                     val call = calls.optJSONObject(i) ?: continue
                     val id = call.optString("id"); val name = call.optString("name")
-                    if (id.isBlank() || id in completedCalls || id in cancelledCalls || !running) continue
+                    if (id.isBlank() || id in completedCalls || id in cancelledCalls || !running || taskEpoch != requestEpoch) continue
                     completedCalls.add(id)
                     toolCount++
                     val toolStart = SystemClock.elapsedRealtime()
                     mutableState.value = mutableState.value.copy(status = "Cihaz işlemi: $name")
-                    val result = try { withTimeoutOrNull(8000) { tools.execute(name, call.optJSONObject("args") ?: JSONObject()) }
-                        ?: json("ok" to false, "error" to "Eylem zaman aşımı") }
+                    val args = call.optJSONObject("args") ?: JSONObject()
+                    val result = try {
+                        when {
+                            name == "finish_task" -> {
+                                val status = args.optString("status")
+                                if (status !in setOf("completed", "blocked")) json("ok" to false, "error" to "Durum geçersiz.")
+                                else if (status == "completed" && taskCalls == 0 && taskActive) json("ok" to false, "error" to "Henüz hiçbir cihaz aracı kullanılmadı; önce görevi gerçekten uygula.")
+                                else {
+                                    taskFinished = true; taskActive = false
+                                    log("Model görev sonucunu bildirdi: " + status + "; çağrı=" + taskCalls)
+                                    json("ok" to true, "status" to status)
+                                }
+                            }
+                            taskFinished -> json("ok" to false, "error" to "Görev sona erdi; yeni komut bekleniyor.")
+                            !mutableState.value.control -> json("ok" to false, "error" to "Cihaz görevi modunu başlat; canlı konuşma modu cihaz kontrolü yapmaz.")
+                            userCommand.isBlank() -> json("ok" to false, "error" to "Kullanıcı komutunun transkripsiyonu bekleniyor.")
+                            taskCalls >= 60 -> json("ok" to false, "error" to "Görev araç sınırı. finish_task ile dur.")
+                            else -> {
+                                taskActive = true
+                                taskCalls++
+                                withTimeoutOrNull(10000) { tools.execute(name, args) }
+                                    ?: json("ok" to false, "error" to "Eylem zaman aşımı")
+                            }
+                        }
+                    }
                     catch (e: CancellationException) { throw e }
                     catch (_: Exception) { json("ok" to false, "error" to "Cihaz işlemi başarısız") }
-                    log("Araç #" + toolCount + ": " + name.take(40).filter { it.isLetterOrDigit() || it == '_' } + "; ok=" + result.optBoolean("ok") + "; ms=" + (SystemClock.elapsedRealtime() - toolStart))
+                    log("Araç #" + toolCount + ": " + name.take(40).filter { it.isLetterOrDigit() || it == '_' } + "; ok=" + result.optBoolean("ok") + "; ms=" + (SystemClock.elapsedRealtime() - toolStart) + if (result.has("error")) "; hata=" + result.optString("error").take(120) else "")
                     if (id !in cancelledCalls && running) responses.put(json("id" to id, "name" to name, "response" to result))
                 }
-                if (responses.length() > 0) send(LiveProtocol.response(responses))
+                if (responses.length() > 0 && taskEpoch == requestEpoch) send(LiveProtocol.response(responses))
             }
         }
     }

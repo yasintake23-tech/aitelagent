@@ -84,10 +84,10 @@ object SafetyGuardian {
 
     // Fiyat ve para birimi Regex desenleri (3.000 TL, 299,99 TL, $100, €50 vb.)
     private val PRICE_REGEX = Regex(
-        """(?i)(\d{1,3}(\.\d{3})*(,\d+)?|\d+([.,]\d+)?)\s*(tl|₺|usd|eur|\$|€)"""
+        """(?i)\d+(?:[.,]\d+)*\s*(?:tl|₺|usd|eur|\$|€)(?![\p{L}])"""
     )
     private val CURRENCY_REGEX = Regex(
-        """(?i)(tl|₺|usd|eur|\$|€)\s*(\d{1,3}(\.\d{3})*(,\d+)?|\d+([.,]\d+)?)"""
+        """(?i)(?<![\p{L}])(?:tl|₺|usd|eur|\$|€)\s*\d+(?:[.,]\d+)*(?![\p{L}])"""
     )
 
     /**
@@ -154,7 +154,7 @@ object SafetyGuardian {
         }
 
         // 4. Doğrudan Yüksek Riskli Finansal/Abonelik Kelimeleri
-        if (HIGH_RISK_KEYWORDS.any { lowerText.contains(it) }) {
+        if (HIGH_RISK_KEYWORDS.any { containsTerm(lowerText, it) }) {
             return SafetyDecision(
                 allowed = false,
                 riskLevel = ActionRiskLevel.HIGH_RISK,
@@ -264,6 +264,9 @@ object SafetyGuardian {
         )
     }
 
+    private fun containsTerm(text: String, term: String): Boolean =
+        Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(term) + "(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE).containsMatchIn(text)
+
     private fun containsPrice(text: String): Boolean {
         if (text.isBlank()) return false
         return PRICE_REGEX.containsMatchIn(text) || CURRENCY_REGEX.containsMatchIn(text)
@@ -279,7 +282,7 @@ object SafetyGuardian {
         }
 
         val allTextsJoined = snapshot.texts.joinToString(" ").lowercase(Locale.ROOT)
-        if (FINANCIAL_SCREEN_TEXTS.any { allTextsJoined.contains(it) }) {
+        if (FINANCIAL_SCREEN_TEXTS.any { containsTerm(allTextsJoined, it) }) {
             return true
         }
 

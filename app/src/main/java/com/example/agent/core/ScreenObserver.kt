@@ -48,6 +48,7 @@ object ScreenObserver {
                 return
             }
 
+            if (node.isPassword) return
             val text = node.text?.toString()?.trim() ?: ""
             val desc = node.contentDescription?.toString()?.trim() ?: ""
             val rawViewId = node.viewIdResourceName ?: ""
@@ -105,7 +106,7 @@ object ScreenObserver {
         traverse(root)
 
         return ScreenSnapshot(
-            packageName = currentPackage.ifBlank { root.packageName?.toString() ?: "" },
+            packageName = root.packageName?.toString()?.takeIf { it.isNotBlank() } ?: currentPackage,
             activityName = currentActivity.ifBlank { root.className?.toString() ?: "" },
             nodeCount = count,
             texts = textList.distinct().take(15),
