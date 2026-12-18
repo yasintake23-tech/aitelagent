@@ -368,7 +368,7 @@ class AgentBrainHardeningTest {
     fun testFailedReplanDoesNotFallBackToRandomAction() = kotlinx.coroutines.runBlocking {
         // Replan başarısız olduğunda (API anahtarı boş veya hatalıysa vb.) sistem rastgele tıklamaya dönmemeli, REPLAN / FAILED olarak kalmalı.
         val plan = planner.createPlan(
-            taskSpec = TaskSpec("Bilinmeyen bir görev"),
+            taskSpec = TaskSpec(originalGoal = "Bilinmeyen bir görev"),
             workingMemory = workingMemory,
             snapshot = null,
             apiKey = ""
