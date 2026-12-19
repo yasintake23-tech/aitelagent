@@ -18,7 +18,7 @@ internal object LiveActionPolicy {
     fun paymentScreen(texts: List<String>): Boolean = texts.any { t ->
         val value = norm(t)
         listOf("satın alma işlemini onayla", "ödemeyi onayla", "ödeme yöntemini seç", "ödeme yöntemi ekle",
-            "confirm purchase", "complete purchase", "satın alma doğrulaması", "ödeme bilgileri", "payment details", "payment methods", "purchase authentication", "satın alma işlemi", "add payment method", "choose a payment method",
+            "confirm purchase", "complete purchase", "satın alma doğrulaması", "ödeme bilgileri", "payment details", "payment methods", "purchase authentication", "add payment method", "choose a payment method",
             "kart numarası", "card number", "enter password", "şifrenizi girin", "parolanızı girin").any { value.contains(norm(it)) }
     }
     fun decision(text: String): Boolean? = when (norm(text).trimEnd('.', '!', '?')) {

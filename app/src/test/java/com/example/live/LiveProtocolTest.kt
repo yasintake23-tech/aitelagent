@@ -28,6 +28,8 @@ class LiveProtocolTest {
         assertNull(LiveActionPolicy.approvalKind("com.android.settings", "Sil"))
         assertNull(LiveActionPolicy.approvalKind("com.android.vending", "İzin ver"))
         assertFalse(LiveActionPolicy.paymentScreen(listOf("Uygulamalar", "Yükle")))
+        assertFalse(LiveActionPolicy.paymentScreen(listOf("Uygulama içi satın alma işlemi", "Yükle")))
+        assertTrue(LiveActionPolicy.paymentScreen(listOf("Satın alma işlemini onayla")))
         assertTrue(LiveActionPolicy.paymentScreen(listOf("Ödeme yöntemi ekle")))
         assertEquals(true, LiveActionPolicy.decision("Onaylıyorum."))
         assertEquals(false, LiveActionPolicy.decision("Reddediyorum"))

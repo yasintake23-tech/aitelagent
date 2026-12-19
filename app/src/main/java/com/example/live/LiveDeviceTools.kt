@@ -50,11 +50,14 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
         val svc = AiDeviceAccessibilityService.instance ?: return@withContext blocked("Erişilebilirlik kapalı.")
         val now = svc.inspectCurrentScreen()
         if (sensitive(now) || !screenMatches(action.screen, now) ||
-            LiveActionPolicy.approvalKind(now.packageName, label(action.node)) == null)
+            (LiveActionPolicy.approvalKind(now.packageName, action.node.text) ?: LiveActionPolicy.approvalKind(now.packageName, action.node.contentDescription)) == null)
             return@withContext blocked("Ekran değişti; işlem yapılmadı. Yeni onay iste.")
         val native = findLiveNode(svc.rootInActiveWindow, action.node)
             ?: return@withContext blocked("Onaylanan hedef artık görünmüyor.")
-        if (!enabled() || !native.isClickable || !native.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        val clickTarget = if (native.isClickable) native else native.parent?.takeIf {
+            it.isClickable && !it.isPassword && it.packageName == native.packageName
+        }
+        if (!enabled() || clickTarget == null || !clickTarget.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             return@withContext blocked("Onaylanan düğmeye basılamadı.")
         lastGestureAt = SystemClock.elapsedRealtime()
         svc.awaitScreenSettled(1600, 300)
@@ -176,6 +179,12 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
                     ?: return@withContext blocked("Bitiş koordinatı geçersiz.")
                 if (LiveOverlay.blocks(start.first, start.second) || LiveOverlay.blocks(end.first, end.second))
                     return@withContext blocked("Yüzen panel burada; kullanıcı paneli taşıyabilir.")
+                if (name == "tap_at") {
+                    val candidate = nodes(before).filter { it.bounds.contains(start.first.toInt(), start.second.toInt()) }
+                        .firstOrNull { LiveActionPolicy.approvalKind(before.packageName, label(it)) != null }
+                    if (candidate != null) return@withContext requestApproval(candidate, before,
+                        LiveActionPolicy.approvalKind(before.packageName, label(candidate))!!)
+                }
                 val target = if (name != "swipe_at") args.optString("target") else "Kaydırma"
                 if (!safeTarget(if (name != "swipe_at") "CLICK_COORD" else "SWIPE", target, null, before))
                     return@withContext blocked("Bu görsel eylem güvenli değil.")
@@ -199,9 +208,9 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
                 val node = nodes(before).firstOrNull { it == observed }
                     ?: return@withContext blocked("Hedef değişti. read_screen çağır.")
                 val label = label(node)
-                val kind = LiveActionPolicy.approvalKind(before.packageName, label)
+                val kind = LiveActionPolicy.approvalKind(before.packageName, node.text) ?: LiveActionPolicy.approvalKind(before.packageName, node.contentDescription)
                 if (kind != null && name == "click_node") {
-                    if (!node.isClickable) return@withContext blocked("Onaya uygun tıklanabilir düğmeyi seç.")
+                    
                     return@withContext requestApproval(node, before, kind)
                 }
                 if (kind != null || (before.packageName == LiveActionPolicy.PLAY_STORE && node.text.isBlank() && node.contentDescription.isBlank()) ||

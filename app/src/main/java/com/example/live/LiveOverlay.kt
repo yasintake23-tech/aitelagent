@@ -27,17 +27,17 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
     private val panel = LinearLayout(service).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER
-        setPadding(dp(8), dp(8), dp(8), dp(6))
-        background = bg(0xEE182033.toInt(), 26)
+        setPadding(dp(4), dp(4), dp(4), dp(4))
+        background = bg(0xB8182033.toInt(), 26)
     }
     private fun label(value: String, size: Float) = TextView(service).apply {
         text = value; textSize = size; setTextColor(Color.WHITE); gravity = Gravity.CENTER
         setPadding(dp(4), dp(6), dp(4), dp(6))
     }
-    private val orb = label("●", 27f).apply { background = bg(0xFF536DFE.toInt(), 30) }
-    private val status = label("Bağlanıyor", 12f)
-    private val mic = label("Mik. açık", 11f)
-    private val sound = label("Ses açık", 11f)
+    private val orb = LiveOrb(service)
+    private val status = label("Bağlanıyor", 10f)
+    private val mic = label("Mik", 11f)
+    private val sound = label("Ses", 11f)
     private val approvalText = label("", 11f).apply { visibility = View.GONE }
     private val yes = label("Onayla", 12f).apply { setTextColor(0xFF8AF0AD.toInt()) }
     private val no = label("Reddet", 12f).apply { setTextColor(0xFFFFADAE.toInt()) }
@@ -49,13 +49,13 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
     }
     private val stop = label("Durdur", 11f).apply { setTextColor(0xFFFFADAE.toInt()) }
     private val params = WindowManager.LayoutParams(
-        dp(150), WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+        dp(112), WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
         PixelFormat.TRANSLUCENT
     ).apply { gravity = Gravity.TOP or Gravity.START; x = dp(12); y = dp(100) }
     private var shown = false
     init {
-        panel.addView(orb, LinearLayout.LayoutParams(dp(52), dp(52)))
+        panel.addView(orb, LinearLayout.LayoutParams(dp(44), dp(44)))
         panel.addView(status)
         panel.addView(LinearLayout(service).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -67,8 +67,8 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         panel.addView(stop, LinearLayout.LayoutParams(-1, dp(36)))
         yes.setOnClickListener { GeminiLiveService.confirmAction(true) }
         no.setOnClickListener { GeminiLiveService.confirmAction(false) }
-        mic.setOnClickListener { GeminiLiveService.toggleMicrophone() }
-        sound.setOnClickListener { GeminiLiveService.toggleSpeaker() }
+        mic.setOnClickListener { bounce(mic); GeminiLiveService.toggleMicrophone() }
+        sound.setOnClickListener { bounce(sound); GeminiLiveService.toggleSpeaker() }
         stop.setOnClickListener { GeminiLiveService.stopLive() }
         var x = 0f; var y = 0f; var initialX = 0; var initialY = 0
         orb.contentDescription = "Lumina, taşımak için sürükle"
@@ -89,6 +89,12 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         }
         panel.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> measureBounds() }
     }
+    private fun bounce(view: View) {
+        view.animate().cancel()
+        view.scaleX = .82f; view.scaleY = .82f
+        view.animate().scaleX(1f).scaleY(1f).setDuration(380)
+            .setInterpolator(android.view.animation.OvershootInterpolator(2f)).start()
+    }
     private fun measureBounds() {
         if (!shown || !panel.isAttachedToWindow) return
         val location = IntArray(2); panel.getLocationOnScreen(location)
@@ -102,18 +108,15 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
     fun update(state: LiveUiState) {
         status.text = if (state.approval.isNotBlank()) "Onaylıyor musunuz?" else state.phase
         approvalText.text = state.approval
+        params.width = dp(if (state.approval.isNotBlank()) 230 else 112)
+        if (shown) runCatching { wm.updateViewLayout(panel, params) }
         approvalText.visibility = if (state.approval.isNotBlank()) View.VISIBLE else View.GONE
         approvalRow.visibility = approvalText.visibility
         yes.isEnabled = state.phase != "Uyguluyor"
         no.isEnabled = yes.isEnabled
-        orb.background = bg(when (state.phase) {
-            "Uyguluyor" -> 0xFF17A673.toInt()
-            "Düşünüyor" -> 0xFFB880FF.toInt()
-            "Konuşuyor" -> 0xFF417BEA.toInt()
-            else -> 0xFF536DFE.toInt()
-        }, 30)
-        mic.text = if (state.mic) "Mik. açık" else "Mik. kapalı"
-        sound.text = if (state.speaker) "Ses açık" else "Ses kapalı"
+        orb.phase = state.phase
+        mic.text = if (state.mic) "Mik ✓" else "Mik —"
+        sound.text = if (state.speaker) "Ses ✓" else "Ses —"
     }
     fun close() {
         if (shown) runCatching { wm.removeViewImmediate(panel) }
