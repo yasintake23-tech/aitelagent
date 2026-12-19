@@ -74,6 +74,7 @@ class MainActivity : ComponentActivity() {
                 val preferences = remember { com.example.live.LivePreferences(this@MainActivity) }
                 var assistantName by remember { mutableStateOf(preferences.name) }
                 var wakeEnabled by remember { mutableStateOf(preferences.wake) }
+                var routineAllowed by remember { mutableStateOf(preferences.routineAutoApproval) }
                 var showAssistantSettings by remember { mutableStateOf(false) }
                 var showLogs by remember { mutableStateOf(false) }
                 val updateScope = rememberCoroutineScope()
@@ -197,7 +198,12 @@ class MainActivity : ComponentActivity() {
                                         Switch(checked = wakeEnabled, onCheckedChange = { wakeEnabled = it })
                                     }
                                     Text("Açıkken cihaz içi Türkçe konuşma tanıma gerekir. Yalnızca adıyla başlayan komutlar Gemini'ye iletilir.", fontSize = 12.sp)
-                                    Button(onClick = { preferences.name = assistantName; preferences.wake = wakeEnabled; assistantName = preferences.name; showAssistantSettings = false }) { Text("Kaydet") }
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Rutin işlemlere önceden izin ver", Modifier.weight(1f))
+                                        Switch(checked = routineAllowed, onCheckedChange = { routineAllowed = it })
+                                    }
+                                    Text("Açıkken açıkça istediğin ücretsiz yükleme/güncelleme ve WhatsApp mesajları için tekrar onay sorulmaz. Silme, ödeme ve hassas ekranlar kapsam dışıdır.", fontSize = 12.sp)
+                                    Button(onClick = { preferences.name = assistantName; preferences.wake = wakeEnabled; preferences.routineAutoApproval = routineAllowed; assistantName = preferences.name; showAssistantSettings = false }) { Text("Kaydet") }
                                 }
                                 Button(modifier = Modifier.fillMaxWidth().height(54.dp), onClick = { begin(true, true) }) {
                                     Icon(Icons.Default.PlayArrow, null); Spacer(Modifier.width(10.dp)); Text("Otonom cihaz görevi")

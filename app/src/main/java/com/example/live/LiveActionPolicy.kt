@@ -18,6 +18,11 @@ internal object LiveActionPolicy {
         pkg == PLAY_STORE && install.any { norm(it) == norm(label) } -> "Play Store uygulama yükleme/güncelleme"
         else -> null
     }
+    fun mayAutoApprove(kind: String, instruction: String): Boolean = when (kind) {
+        "Play Store uygulama yükleme/güncelleme" -> LiveIntent.explicitInstall(instruction)
+        "WhatsApp mesaj gönderme" -> LiveIntent.explicitMessage(instruction)
+        else -> false
+    }
     fun paymentScreen(texts: List<String>): Boolean = texts.any { t ->
         val value = norm(t)
         listOf("satın alma işlemini onayla", "ödemeyi onayla", "ödeme yöntemini seç", "ödeme yöntemi ekle",

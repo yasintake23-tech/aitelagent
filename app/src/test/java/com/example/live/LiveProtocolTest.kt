@@ -138,6 +138,32 @@ class LiveProtocolTest {
         assertEquals(1, required.length())
         assertEquals("direction", required.getString(0))
     }
+    @Test fun naturalIntentAndScopedStandingPermission() {
+        assertTrue(LiveIntent.deviceRequest("WhatsApp'ı açabilir misin"))
+        assertTrue(LiveIntent.deviceRequest("Sohbeti bulmanı istiyorum"))
+        assertTrue(LiveIntent.deviceRequest("şuna da", true))
+        assertFalse(LiveIntent.deviceRequest("WhatsApp nasıl açılır?"))
+        assertTrue(LiveIntent.replacesGoal("Bunun yerine YouTube'u aç"))
+        assertTrue(LiveActionPolicy.mayAutoApprove("Play Store uygulama yükleme/güncelleme", "Play Store'dan uygulamayı indir"))
+        assertFalse(LiveActionPolicy.mayAutoApprove("Play Store uygulama yükleme/güncelleme", "10 dk zamanlayıcı kur"))
+        assertTrue(LiveActionPolicy.mayAutoApprove("WhatsApp mesaj gönderme", "WhatsApp'tan kardeşime mesaj gönder"))
+        assertFalse(LiveActionPolicy.mayAutoApprove("WhatsApp mesaj gönderme", "WhatsApp'ı aç ama mesaj gönderme"))
+        assertFalse(LiveActionPolicy.mayAutoApprove("WhatsApp mesaj gönderme", "WhatsApp'ı aç"))
+        assertFalse(LiveActionPolicy.mayAutoApprove("Fotoğraf silme", "Galeride fotoğrafları sil"))
+    }
+    @Test fun recoveryRejectsOnlyRepeatedUnchangedFailures() {
+        val recovery = LiveRecovery()
+        recovery.record("screen1:click", false)
+        assertFalse(recovery.blocked("screen1:click"))
+        recovery.record("screen1:click", false)
+        assertTrue(recovery.blocked("screen1:click"))
+        assertFalse(recovery.blocked("screen2:click"))
+        recovery.record("screen1:send", false, true)
+        assertTrue(recovery.blocked("screen1:send"))
+        recovery.clear()
+        assertFalse(recovery.blocked("screen1:click"))
+        assertTrue(LiveRecovery.advice("click_node", "Hassas ekran", false).contains("güvenlik", true))
+    }
     @Test fun scopedApprovals() {
         assertNotNull(LiveActionPolicy.approvalKind("com.sec.android.gallery3d", "Sil"))
         assertNotNull(LiveActionPolicy.approvalKind("com.android.vending", "Yükle"))

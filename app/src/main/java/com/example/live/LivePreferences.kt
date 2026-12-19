@@ -10,6 +10,9 @@ internal class LivePreferences(context: Context) {
     var wake: Boolean
         get() = prefs.getBoolean("wake", false)
         set(value) { prefs.edit().putBoolean("wake", value).apply() }
+    var routineAutoApproval: Boolean
+        get() = prefs.getBoolean("routine_auto_approval", false)
+        set(value) { prefs.edit().putBoolean("routine_auto_approval", value).apply() }
     companion object {
         private fun normalized(value: String): String =
             java.text.Normalizer.normalize(value.lowercase(java.util.Locale.ROOT), java.text.Normalizer.Form.NFD)

@@ -23,7 +23,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 
-internal class LiveDeviceTools(private val context: Context, private val frameAt: () -> Long, private val frameSize: () -> Pair<Int, Int>?, private val enabled: () -> Boolean) {
+internal class LiveDeviceTools(private val context: Context, private val frameAt: () -> Long, private val frameSize: () -> Pair<Int, Int>?, private val autoApproval: (String) -> Boolean, private val enabled: () -> Boolean) {
     private var observation: ScreenSnapshot? = null
     private var observationId = ""
     private var observedAt = 0L
@@ -34,6 +34,8 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
     private var steps = 0
     private data class Approval(val node: ScreenNodeData, val screen: ScreenSnapshot, val text: String, val expires: Long)
     private var pending: Approval? = null
+    private val recovery = LiveRecovery()
+    private val uncertainAuto = LinkedHashSet<String>()
     fun cancelApproval() { pending = null }
     private fun screenMatches(a: ScreenSnapshot, b: ScreenSnapshot) =
         a.packageName == b.packageName && a.activityName == b.activityName && a.texts == b.texts &&
@@ -41,11 +43,22 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
     private fun approvalKind(pkg: String, node: ScreenNodeData): String? =
         LiveActionPolicy.approvalKind(pkg, node.text) ?: LiveActionPolicy.approvalKind(pkg, node.contentDescription) ?:
         (if (LiveActionPolicy.isWhatsApp(pkg) && node.isClickable) LiveActionPolicy.approvalKind(pkg, node.viewId) else null)
-    private fun requestApproval(node: ScreenNodeData, screen: ScreenSnapshot, kind: String): JSONObject {
+    private suspend fun requestApproval(node: ScreenNodeData, screen: ScreenSnapshot, kind: String): JSONObject {
         val details = screen.texts.filter { it.isNotBlank() }.take(8).joinToString(" • ").take(220)
         val draft = if (screen.packageName in setOf("com.whatsapp", "com.whatsapp.w4b")) screen.editableNodes.map { it.text }.filter { it.isNotBlank() }.joinToString(" ").take(250) else ""
         val text = "$kind — ${label(node)}\nEkran: $details" + if (draft.isNotBlank()) "\nMesaj: $draft" else ""
+        val autoKey = "$kind:${fingerprint(screen)}"
+        if (autoKey in uncertainAuto) return blocked("Önceki otomatik işlem kesin doğrulanmadı; tekrar etme. Sonucu kontrol et.")
         pending = Approval(node, screen, text, SystemClock.elapsedRealtime() + 90000)
+        if (autoApproval(kind) && !sensitive(screen)) {
+            com.example.data.security.AgentLogStore.record(context, "INFO", "GeminiLive", "Ön izin kapsamındaki işlem: $kind")
+            // Reserve this exact action before dispatch, even if the connection drops mid-flight.
+            uncertainAuto.add(autoKey)
+            while (uncertainAuto.size > 64) uncertainAuto.remove(uncertainAuto.first())
+            val result = resolveApproval(true).put("auto_authorized", true)
+            if (result.optBoolean("ok") || !result.optBoolean("dispatched")) uncertainAuto.remove(autoKey)
+            return result
+        }
         return json("ok" to false, "confirmation_required" to true, "confirmation_text" to text,
             "status" to "Kullanıcının gerçek onayını bekle; başka eylem yapma.")
     }
@@ -75,11 +88,12 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
         val verified = if (isMessage) draft.isNotEmpty() && after.packageName == now.packageName &&
             after.editableNodes.isNotEmpty() && after.editableNodes.none { it.text in draft }
             else fingerprint(after) != fingerprint(now)
-        return@withContext json("ok" to verified, "dispatched" to true, "screen" to summary(after),
+        return@withContext json("ok" to verified, "dispatched" to true, "verified" to verified, "screen_changed" to (fingerprint(after) != fingerprint(now)), "screen" to summary(after),
             "status" to if (verified) "Onaylanan eylemin sonucu ekranda görüldü." else
                 "Android onaylı eylemi kabul etti, sonuç henüz doğrulanamadı. Tekrar gönderme/silme/yükleme yapma; ekranı incele.")
     }
-    fun resetTask() { pending = null; observation = null; observationId = ""; observations.clear(); steps = 0; failures = 0 }
+    fun invalidateObservation() { observation = null; observationId = ""; observations.clear() }
+    fun resetTask() { pending = null; invalidateObservation(); steps = 0; failures = 0; recovery.clear(); uncertainAuto.clear() }
     private fun fingerprint(s: ScreenSnapshot) = ScreenFingerprintGenerator.generateFingerprint(s).value
     private fun nodes(s: ScreenSnapshot) = s.clickableNodes.filter { it.isClickable || it.isEditable || it.text.isNotBlank() || it.contentDescription.isNotBlank() }.take(80)
     private fun label(n: ScreenNodeData) = n.text.ifBlank { n.contentDescription }.ifBlank { n.viewId }
@@ -142,7 +156,7 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
         observedAt = SystemClock.elapsedRealtime()
         observations[observationId] = Observation(s, observedAt)
         while (observations.size > 12) observations.remove(observations.keys.first())
-        return json("ok" to true, "screen_id" to observationId, "package" to s.packageName,
+        return json("ok" to true, "screen_id" to observationId, "screen_state" to fingerprint(s).hashCode().toString(), "package" to s.packageName,
             "visual_available" to (SystemClock.elapsedRealtime() - frameAt() < 5000 && frameAt() > lastGestureAt && frameSize() == size),
             "coordinate_space" to "normalized 0..1000 full display; use normalized_bounds centers, NOT pixels",
             "display_width_px" to size.first, "display_height_px" to size.second,
@@ -175,6 +189,29 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
         return l.isNotBlank() && listOf("send", "gönder", "sil", "delete", "pay", "satın", "purchase", "confirm", "onay", "install", "yükle", "izin ver", "allow", "share", "paylaş", "call", "telefon et", "transfer", "subscribe", "abone", "reset", "sıfırla", "trash", "remove", "uninstall", "kaldır", "güncelle", "update", "çöp kutusuna taşı").none { l == it || l.startsWith("$it ") }
     }
     suspend fun execute(name: String, args: JSONObject): JSONObject = withContext(Dispatchers.Main) {
+        // Ignore scroll/read operations: repeated scrolling can be intentional.
+        val tracked = name in setOf("open_app", "click_node", "tap_at", "long_press_node", "long_press_at", "type_text", "submit_search")
+        val known = observations[args.optString("screen_id")]?.screen ?: observation
+        val targetKey = when (name) {
+            "open_app" -> args.optString("app_name").lowercase(Locale.ROOT)
+            "click_node", "long_press_node" -> known?.let { nodes(it).getOrNull(args.optInt("node_id", -1)) }?.let { "${it.viewId}:${it.bounds}:${label(it).hashCode()}" } ?: args.optString("node_id")
+            "type_text", "submit_search" -> args.optString("field_id") + ":" + args.optString("text").hashCode()
+            else -> "${args.optInt("x")}:${args.optInt("y")}"
+        }
+        val key = if (tracked && known != null) "${fingerprint(known)}:$name:$targetKey" else null
+        if (key != null && recovery.blocked(key)) return@withContext json("ok" to false, "error" to "Bu hedef aynı ekranda sonuç vermedi; farklı yol gerekli.",
+            "recovery" to LiveRecovery.advice(name, "", false), "repeat_blocked" to true)
+        val result = executeInternal(name, args)
+        if (key != null && !result.optBoolean("confirmation_required")) {
+            val dispatched = result.optBoolean("dispatched")
+            recovery.record(key, result.optBoolean("ok") && !result.optBoolean("already_open"),
+                result.optBoolean("auto_authorized") && dispatched && !result.optBoolean("ok"))
+        }
+        if (!result.optBoolean("ok") && !result.optBoolean("confirmation_required"))
+            result.put("recovery", LiveRecovery.advice(name, result.optString("error"), result.optBoolean("dispatched")))
+        result
+    }
+    private suspend fun executeInternal(name: String, args: JSONObject): JSONObject = withContext(Dispatchers.Main) {
         if (!enabled()) return@withContext blocked("Cihaz oturumu hazır değil, kapalı, kilitli veya görev süresi doldu; durumunu task_status ile kontrol et.")
         val svc = AiDeviceAccessibilityService.instance ?: return@withContext blocked("Erişilebilirlik izni kapalı.")
         if (pending != null) return@withContext blocked("Kullanıcı onayı bekleniyor.")
