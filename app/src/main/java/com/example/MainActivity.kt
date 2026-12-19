@@ -108,6 +108,18 @@ class MainActivity : ComponentActivity() {
                             if (hasKey) TextButton(onClick = { changeKey = false; keyInput = "" }) { Text("Vazgeç") }
                         } else {
                             Text(state.status, style = MaterialTheme.typography.titleLarge)
+                            if (state.approval.isNotBlank()) {
+                                Card(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                                    Column(Modifier.padding(12.dp)) {
+                                        Text("İşlemi onaylıyor musunuz?", fontWeight = FontWeight.SemiBold)
+                                        Text(state.approval)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Button(onClick = { GeminiLiveService.confirmAction(true) }, enabled = state.phase != "Uyguluyor") { Text("Onayla") }
+                                            OutlinedButton(onClick = { GeminiLiveService.confirmAction(false) }, enabled = state.phase != "Uyguluyor") { Text("Reddet") }
+                                        }
+                                    }
+                                }
+                            }
                             Text(if (state.connected) "Bağlandı" else "Tek model · " + com.example.live.LiveProtocol.MODEL,
                                 color = Color(0xFFA9B2C3), fontSize = 13.sp)
                             Spacer(Modifier.height(24.dp))
@@ -215,4 +227,5 @@ class MainActivity : ComponentActivity() {
         startService(Intent(this, GeminiLiveService::class.java).setAction(GeminiLiveService.STOP))
     }
 }
+
 

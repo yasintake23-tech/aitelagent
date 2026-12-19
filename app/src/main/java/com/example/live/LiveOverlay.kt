@@ -38,6 +38,15 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
     private val status = label("Bağlanıyor", 12f)
     private val mic = label("Mik. açık", 11f)
     private val sound = label("Ses açık", 11f)
+    private val approvalText = label("", 11f).apply { visibility = View.GONE }
+    private val yes = label("Onayla", 12f).apply { setTextColor(0xFF8AF0AD.toInt()) }
+    private val no = label("Reddet", 12f).apply { setTextColor(0xFFFFADAE.toInt()) }
+    private val approvalRow = LinearLayout(service).apply {
+        orientation = LinearLayout.HORIZONTAL
+        visibility = View.GONE
+        addView(yes, LinearLayout.LayoutParams(0, dp(44), 1f))
+        addView(no, LinearLayout.LayoutParams(0, dp(44), 1f))
+    }
     private val stop = label("Durdur", 11f).apply { setTextColor(0xFFFFADAE.toInt()) }
     private val params = WindowManager.LayoutParams(
         dp(150), WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
@@ -53,7 +62,11 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
             addView(mic, LinearLayout.LayoutParams(0, dp(40), 1f))
             addView(sound, LinearLayout.LayoutParams(0, dp(40), 1f))
         })
+        panel.addView(approvalText, LinearLayout.LayoutParams(-1, -2))
+        panel.addView(approvalRow, LinearLayout.LayoutParams(-1, -2))
         panel.addView(stop, LinearLayout.LayoutParams(-1, dp(36)))
+        yes.setOnClickListener { GeminiLiveService.confirmAction(true) }
+        no.setOnClickListener { GeminiLiveService.confirmAction(false) }
         mic.setOnClickListener { GeminiLiveService.toggleMicrophone() }
         sound.setOnClickListener { GeminiLiveService.toggleSpeaker() }
         stop.setOnClickListener { GeminiLiveService.stopLive() }
@@ -87,7 +100,12 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         panel.post { measureBounds() }
     }
     fun update(state: LiveUiState) {
-        status.text = state.phase
+        status.text = if (state.approval.isNotBlank()) "Onaylıyor musunuz?" else state.phase
+        approvalText.text = state.approval
+        approvalText.visibility = if (state.approval.isNotBlank()) View.VISIBLE else View.GONE
+        approvalRow.visibility = approvalText.visibility
+        yes.isEnabled = state.phase != "Uyguluyor"
+        no.isEnabled = yes.isEnabled
         orb.background = bg(when (state.phase) {
             "Uyguluyor" -> 0xFF17A673.toInt()
             "Düşünüyor" -> 0xFFB880FF.toInt()
@@ -102,3 +120,4 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         shown = false; bounds.setEmpty()
     }
 }
+

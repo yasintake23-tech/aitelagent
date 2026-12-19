@@ -19,7 +19,19 @@ class LiveProtocolTest {
         assertTrue(setup.has("outputAudioTranscription"))
         val defs = setup.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations")
         val names = (0 until defs.length()).map { defs.getJSONObject(it).getString("name") }.toSet()
-        assertEquals(setOf("read_screen", "click_node", "type_text", "navigate", "open_app", "list_apps", "submit_search", "finish_task", "checkpoint", "tap_at", "swipe_at"), names)
+        assertEquals(setOf("read_screen", "click_node", "type_text", "navigate", "open_app", "list_apps", "submit_search", "finish_task", "checkpoint", "tap_at", "swipe_at", "long_press_node", "long_press_at"), names)
+    }
+    @Test fun scopedApprovals() {
+        assertNotNull(LiveActionPolicy.approvalKind("com.sec.android.gallery3d", "Sil"))
+        assertNotNull(LiveActionPolicy.approvalKind("com.android.vending", "Yükle"))
+        assertNull(LiveActionPolicy.approvalKind("com.android.vending", "Satın al"))
+        assertNull(LiveActionPolicy.approvalKind("com.android.settings", "Sil"))
+        assertNull(LiveActionPolicy.approvalKind("com.android.vending", "İzin ver"))
+        assertFalse(LiveActionPolicy.paymentScreen(listOf("Uygulamalar", "Yükle")))
+        assertTrue(LiveActionPolicy.paymentScreen(listOf("Ödeme yöntemi ekle")))
+        assertEquals(true, LiveActionPolicy.decision("Onaylıyorum."))
+        assertEquals(false, LiveActionPolicy.decision("Reddediyorum"))
+        assertNull(LiveActionPolicy.decision("Kullanıcı onaylıyor"))
     }
     @Test fun resumptionAndCoordinates() {
         assertEquals("saved", LiveProtocol.setup(true, "saved").getJSONObject("setup").getJSONObject("sessionResumption").getString("handle"))

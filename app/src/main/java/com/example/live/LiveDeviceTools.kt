@@ -29,7 +29,39 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
     private var lastGestureAt = 0L
     private var failures = 0
     private var steps = 0
-    fun resetTask() { observation = null; observationId = ""; steps = 0; failures = 0 }
+    private data class Approval(val node: ScreenNodeData, val screen: ScreenSnapshot, val text: String, val expires: Long)
+    private var pending: Approval? = null
+    fun cancelApproval() { pending = null }
+    private fun screenMatches(a: ScreenSnapshot, b: ScreenSnapshot) =
+        a.packageName == b.packageName && a.activityName == b.activityName && a.texts == b.texts &&
+            a.clickableNodes == b.clickableNodes && a.editableNodes == b.editableNodes
+    private fun requestApproval(node: ScreenNodeData, screen: ScreenSnapshot, kind: String): JSONObject {
+        val details = screen.texts.filter { it.isNotBlank() }.take(8).joinToString(" • ").take(220)
+        val text = "$kind — ${label(node)}\nEkran: $details"
+        pending = Approval(node, screen, text, SystemClock.elapsedRealtime() + 90000)
+        return json("ok" to false, "confirmation_required" to true, "confirmation_text" to text,
+            "status" to "Kullanıcının gerçek onayını bekle; başka eylem yapma.")
+    }
+    suspend fun resolveApproval(approved: Boolean): JSONObject = withContext(Dispatchers.Main) {
+        val action = pending ?: return@withContext blocked("Bekleyen onay yok.")
+        pending = null
+        if (!approved) return@withContext blocked("Kullanıcı işlemi reddetti.")
+        if (!enabled() || SystemClock.elapsedRealtime() > action.expires) return@withContext blocked("Onay süresi doldu veya kontrol kapalı.")
+        val svc = AiDeviceAccessibilityService.instance ?: return@withContext blocked("Erişilebilirlik kapalı.")
+        val now = svc.inspectCurrentScreen()
+        if (sensitive(now) || !screenMatches(action.screen, now) ||
+            LiveActionPolicy.approvalKind(now.packageName, label(action.node)) == null)
+            return@withContext blocked("Ekran değişti; işlem yapılmadı. Yeni onay iste.")
+        val native = findLiveNode(svc.rootInActiveWindow, action.node)
+            ?: return@withContext blocked("Onaylanan hedef artık görünmüyor.")
+        if (!enabled() || !native.isClickable || !native.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            return@withContext blocked("Onaylanan düğmeye basılamadı.")
+        lastGestureAt = SystemClock.elapsedRealtime()
+        svc.awaitScreenSettled(1600, 300)
+        return@withContext json("ok" to true, "dispatched" to true, "screen" to summary(svc.inspectCurrentScreen()),
+            "status" to "Yalnızca onaylanan düğme çalıştırıldı. Yeni silme/yükleme onayı ayrı istenir.")
+    }
+    fun resetTask() { pending = null; observation = null; observationId = ""; steps = 0; failures = 0 }
     private fun fingerprint(s: ScreenSnapshot) = ScreenFingerprintGenerator.generateFingerprint(s).value
     private fun nodes(s: ScreenSnapshot) = s.clickableNodes.filter { it.isClickable || it.isEditable || it.text.isNotBlank() || it.contentDescription.isNotBlank() }.take(80)
     private fun label(n: ScreenNodeData) = n.text.ifBlank { n.contentDescription }.ifBlank { n.viewId }
@@ -66,6 +98,7 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
     private fun sensitive(s: ScreenSnapshot): Boolean {
         if (s.packageName == context.packageName) return false
         val pkg = s.packageName.lowercase(Locale.ROOT)
+        if (pkg == LiveActionPolicy.PLAY_STORE) return LiveActionPolicy.paymentScreen(s.texts) || s.editableNodes.any { it.viewId.contains("password", true) }
         val risky = listOf("bank", "wallet", "password", "authenticator", "packageinstaller", "permissioncontroller")
         val words = listOf("password", "şifre", "parola", "pin kodu", "payment", "ödeme", "satın al", "purchase", "credit card", "kredi kartı")
         return risky.any { pkg.contains(it) } || s.texts.any { t -> words.any { t.lowercase(Locale.ROOT).contains(it) } }
@@ -93,13 +126,20 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
                 }
             })
     }
+    private fun safeTarget(action: String, target: String, node: ScreenNodeData?, screen: ScreenSnapshot): Boolean {
+        if (target.isNotBlank() && !validTarget(target)) return false
+        // Store catalog navigation is not itself a purchase. Actual financial targets remain blocked.
+        val guardedScreen = if (screen.packageName == LiveActionPolicy.PLAY_STORE && !LiveActionPolicy.paymentScreen(screen.texts)) null else screen
+        return SafetyGuardian.evaluateAction(action, target, node, guardedScreen).allowed
+    }
     private fun validTarget(label: String): Boolean {
-        val l = label.lowercase(Locale.ROOT)
-        return l.isNotBlank() && listOf("send", "gönder", "sil", "delete", "pay", "satın", "purchase", "confirm", "onay", "install", "yükle", "izin ver", "allow", "share", "paylaş", "call", "telefon et", "transfer", "subscribe", "abone", "reset", "sıfırla").none { l == it || l.startsWith("$it ") }
+        val l = label.lowercase(Locale.ROOT).replace('_', ' ').replace('-', ' ')
+        return l.isNotBlank() && listOf("send", "gönder", "sil", "delete", "pay", "satın", "purchase", "confirm", "onay", "install", "yükle", "izin ver", "allow", "share", "paylaş", "call", "telefon et", "transfer", "subscribe", "abone", "reset", "sıfırla", "trash", "remove", "uninstall", "kaldır", "güncelle", "update", "çöp kutusuna taşı").none { l == it || l.startsWith("$it ") }
     }
     suspend fun execute(name: String, args: JSONObject): JSONObject = withContext(Dispatchers.Main) {
         if (!enabled()) return@withContext blocked("Ekran paylaşımı ve cihaz kontrolü açık değil.")
         val svc = AiDeviceAccessibilityService.instance ?: return@withContext blocked("Erişilebilirlik izni kapalı.")
+        if (pending != null) return@withContext blocked("Kullanıcı onayı bekleniyor.")
         if (name == "read_screen") return@withContext summary(svc.inspectCurrentScreen())
         if (name == "list_apps") return@withContext json("ok" to true, "apps" to JSONArray().apply {
             appMatches(args.optString("query")).take(60).forEach {
@@ -122,51 +162,66 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
         steps++
         var expectedPackage: String? = null
         val executed = when (name) {
-            "tap_at", "swipe_at" -> {
+            "tap_at", "swipe_at", "long_press_at" -> {
+                if (name == "long_press_at" && !LiveActionPolicy.isGallery(before.packageName)) return@withContext blocked("Uzun basma yalnızca galeride seçim için etkin.")
                 if (frameAt() <= lastGestureAt || SystemClock.elapsedRealtime() - frameAt() > 3500 ||
-                    observation?.let { fingerprint(it) } != beforeFp)
+                    (name != "swipe_at" && observation?.let { fingerprint(it) } != beforeFp))
                     return@withContext blocked("Görsel güncel değil. Yeni video karesini ve ekranı oku.")
                 val size = fullDisplaySize(svc)
                 fun point(x: String, y: String): Pair<Float, Float>? =
                     LiveGeometry.point(args.optInt(x, -1), args.optInt(y, -1), size.first, size.second)
-                val start = (if (name == "tap_at") point("x", "y") else point("x1", "y1"))
+                val start = (if (name != "swipe_at") point("x", "y") else point("x1", "y1"))
                     ?: return@withContext blocked("Koordinatlar 0–1000 aralığında olmalı.")
-                val end = (if (name == "tap_at") start else point("x2", "y2"))
+                val end = (if (name != "swipe_at") start else point("x2", "y2"))
                     ?: return@withContext blocked("Bitiş koordinatı geçersiz.")
                 if (LiveOverlay.blocks(start.first, start.second) || LiveOverlay.blocks(end.first, end.second))
                     return@withContext blocked("Yüzen panel burada; kullanıcı paneli taşıyabilir.")
-                val target = if (name == "tap_at") args.optString("target") else "Kaydırma"
-                if (!validTarget(target) || !SafetyGuardian.evaluateAction(
-                        if (name == "tap_at") "CLICK_COORD" else "SWIPE", target, snapshot = before).allowed)
+                val target = if (name != "swipe_at") args.optString("target") else "Kaydırma"
+                if (!safeTarget(if (name != "swipe_at") "CLICK_COORD" else "SWIPE", target, null, before))
                     return@withContext blocked("Bu görsel eylem güvenli değil.")
-                if (name == "tap_at") {
+                if (name == "tap_at" || name == "long_press_at") {
                     val hits = (before.clickableNodes + before.editableNodes).filter { it.bounds.contains(start.first.toInt(), start.second.toInt()) }
-                    if (hits.any { label(it).isNotBlank() && (!validTarget(label(it)) ||
-                        !SafetyGuardian.evaluateAction("CLICK_COORD", label(it), it, before).allowed) })
-                        return@withContext blocked("Koordinatta hassas hedef var; kullanıcı devam etmeli.")
+                    if (hits.any { label(it).isNotBlank() && (!safeTarget("CLICK_COORD", label(it), it, before) ||
+                        LiveActionPolicy.approvalKind(before.packageName, label(it)) != null) } ||
+                        (before.packageName == LiveActionPolicy.PLAY_STORE && hits.none { it.isClickable && label(it).isNotBlank() }))
+
+                        return@withContext blocked("Koordinatta hassas veya doğrulanamayan hedef var; etiketli düğme için click_node kullan. Onay gerekirse uygulama sorar.")
                     if (passwordAt(svc.rootInActiveWindow, start.first.toInt(), start.second.toInt()))
                         return@withContext blocked("Hassas alan.")
                 }
                 gesture(svc, Path().apply { moveTo(start.first, start.second)
-                    if (name == "swipe_at") lineTo(end.first, end.second) }, if (name == "tap_at") 80L else 400L)
+                    if (name == "swipe_at") lineTo(end.first, end.second) }, when (name) { "tap_at" -> 80L; "long_press_at" -> 650L; else -> 400L })
             }
-            "click_node" -> {
+            "click_node", "long_press_node" -> {
                 val i = args.optInt("node_id", -1)
                 val observed = observation?.let { nodes(it).getOrNull(i) }
                     ?: return@withContext blocked("Geçersiz düğme. Ekranı yeniden oku.")
                 val node = nodes(before).firstOrNull { it == observed }
                     ?: return@withContext blocked("Hedef değişti. read_screen çağır.")
                 val label = label(node)
-                if ((label.isNotBlank() && !validTarget(label)) || !SafetyGuardian.evaluateAction("CLICK_NODE", label, node, before).allowed)
+                val kind = LiveActionPolicy.approvalKind(before.packageName, label)
+                if (kind != null && name == "click_node") {
+                    if (!node.isClickable) return@withContext blocked("Onaya uygun tıklanabilir düğmeyi seç.")
+                    return@withContext requestApproval(node, before, kind)
+                }
+                if (kind != null || (before.packageName == LiveActionPolicy.PLAY_STORE && node.text.isBlank() && node.contentDescription.isBlank()) ||
+                    !safeTarget("CLICK_NODE", label, node, before))
                     return@withContext blocked("Bu düğme güvenli değil; kullanıcı elle işlem yapmalı.")
                 val native = findLiveNode(svc.rootInActiveWindow, node)
                     ?: return@withContext blocked("Düğme artık görünür değil. Yeniden oku.")
-                if (native.isClickable) native.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                if (name == "long_press_node") {
+                    if (!LiveActionPolicy.isGallery(before.packageName)) return@withContext blocked("Uzun basma yalnızca galeride seçim için etkin.")
+                    if (native.isLongClickable) native.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
+                    else if (!node.bounds.isEmpty && !LiveOverlay.blocks(node.bounds.centerX().toFloat(), node.bounds.centerY().toFloat()))
+                        gesture(svc, Path().apply { moveTo(node.bounds.centerX().toFloat(), node.bounds.centerY().toFloat()) }, 650L)
+                    else false
+                } else if (native.isClickable) native.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 else {
                     val parent = native.parent
                     if (parent != null && parent.isClickable && !parent.isPassword &&
-                        SafetyGuardian.evaluateAction("CLICK_NODE", parent.text?.toString() ?: parent.contentDescription?.toString(), snapshot = before).allowed &&
-                        validTarget(parent.text?.toString()?.takeIf { it.isNotBlank() } ?: parent.contentDescription?.toString()?.takeIf { it.isNotBlank() } ?: label))
+                        safeTarget("CLICK_NODE", parent.text?.toString()?.takeIf { it.isNotBlank() } ?: parent.contentDescription?.toString()?.takeIf { it.isNotBlank() } ?: label, null, before) &&
+                        LiveActionPolicy.approvalKind(before.packageName, parent.text?.toString().orEmpty()) == null &&
+                        LiveActionPolicy.approvalKind(before.packageName, parent.contentDescription?.toString().orEmpty()) == null)
                         parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                     else native.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 }
@@ -183,7 +238,7 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
                 if (name == "type_text") {
                     val text = args.optString("text")
                     if (text.isBlank() || text.length > 1000 ||
-                        !SafetyGuardian.evaluateAction("TYPE_TEXT", label(field), field, before).allowed)
+                        !safeTarget("TYPE_TEXT", label(field), field, before))
                         return@withContext blocked("Güvenli bir metin alanı gerekli.")
                     native.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
                     native.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
@@ -191,7 +246,7 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
                     })
                 } else {
                     val description = (field.viewId + " " + field.contentDescription + " " + (if (Build.VERSION.SDK_INT >= 26) native.hintText ?: "" else "")).lowercase(Locale.ROOT)
-                    if (Build.VERSION.SDK_INT < 30 || !SafetyGuardian.evaluateAction("TYPE_TEXT", label(field), field, before).allowed ||
+                    if (Build.VERSION.SDK_INT < 30 || !safeTarget("TYPE_TEXT", label(field), field, before) ||
                         listOf("search", "ara", "arama").none { description.contains(it) })
                         return@withContext blocked("Bu alan arama alanı olarak doğrulanmadı. Ekrandaki Arama düğmesini kullan.")
                     native.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
@@ -200,7 +255,11 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
             "navigate" -> when (args.optString("direction")) {
                 "home" -> svc.pressHome()
                 "back" -> svc.pressBack()
-                "up", "down", "left", "right" -> swipe(svc, args.optString("direction"))
+                "up", "down", "left", "right" -> {
+                    val direction = args.optString("direction")
+                    val action = if (direction == "up" || direction == "left") AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                    scrollNode(svc.rootInActiveWindow, action) || swipe(svc, direction)
+                }
                 else -> return@withContext blocked("Geçersiz yön.")
             }
             "open_app" -> {
@@ -232,6 +291,11 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
         json("ok" to verified, "dispatched" to true, "screen_changed" to changed,
             "status" to if (verified) "Gözlenen ekran değişikliği; ana hedefi ayrıca doğrula." else "Android eylemi kabul etti; tekrar etme, yeni ekranı inceleyip sonucu doğrula.",
             "screen" to summary(after))
+    }
+    private fun scrollNode(root: AccessibilityNodeInfo?, action: Int): Boolean {
+        if (root == null) return false
+        if (root.isVisibleToUser && root.isScrollable && root.performAction(action)) return true
+        return (0 until root.childCount).any { scrollNode(root.getChild(it), action) }
     }
     private suspend fun swipe(svc: AiDeviceAccessibilityService, direction: String): Boolean {
         val (width, height) = fullDisplaySize(svc)
@@ -270,4 +334,5 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
         return withTimeoutOrNull(2000) { done.await() } ?: false
     }
 }
+
 

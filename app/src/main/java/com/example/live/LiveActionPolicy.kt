@@ -1,0 +1,29 @@
+package com.example.live
+
+import java.util.Locale
+
+/** Only these exact, visible local actions are eligible for a single-use user approval. */
+internal object LiveActionPolicy {
+    const val PLAY_STORE = "com.android.vending"
+    private val galleries = setOf("com.sec.android.gallery3d", "com.google.android.apps.photos", "com.android.gallery3d", "com.miui.gallery")
+    private fun norm(value: String) = value.trim().lowercase(Locale.ROOT).replace("\u0307", "").replace('ı', 'i')
+    private val delete = setOf("sil", "delete", "çöp kutusuna taşı", "move to trash", "move to bin", "çöp kutusuna gönder", "kalıcı olarak sil", "delete permanently")
+    private val install = setOf("yükle", "install", "güncelle", "update")
+    fun isGallery(pkg: String) = pkg in galleries
+    fun approvalKind(pkg: String, label: String): String? = when {
+        isGallery(pkg) && (delete.any { norm(it) == norm(label) } || Regex("""^(?:[0-9]+ (?:öğeyi|fotoğrafi|items?) sil|sil \([0-9]+\))$""").matches(norm(label))) -> "Fotoğraf silme"
+        pkg == PLAY_STORE && install.any { norm(it) == norm(label) } -> "Play Store uygulama yükleme/güncelleme"
+        else -> null
+    }
+    fun paymentScreen(texts: List<String>): Boolean = texts.any { t ->
+        val value = norm(t)
+        listOf("satın alma işlemini onayla", "ödemeyi onayla", "ödeme yöntemini seç", "ödeme yöntemi ekle",
+            "confirm purchase", "complete purchase", "satın alma doğrulaması", "ödeme bilgileri", "payment details", "payment methods", "purchase authentication", "satın alma işlemi", "add payment method", "choose a payment method",
+            "kart numarası", "card number", "enter password", "şifrenizi girin", "parolanızı girin").any { value.contains(norm(it)) }
+    }
+    fun decision(text: String): Boolean? = when (norm(text).trimEnd('.', '!', '?')) {
+        "onayliyorum", "onayla", "onay veriyorum" -> true
+        "onaylamiyorum", "reddediyorum", "reddet", "hayir", "iptal" -> false
+        else -> null
+    }
+}
