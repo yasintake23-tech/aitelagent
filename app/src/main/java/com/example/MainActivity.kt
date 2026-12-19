@@ -42,21 +42,23 @@ class MainActivity : ComponentActivity() {
     private var hasKey by mutableStateOf(false)
     private var accessibility by mutableStateOf(false)
     private var permissionError by mutableStateOf("")
+    private var learnDevice = false
     private var requestedShare = false
     private var requestedControl = false
     private val recordPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) continueStart() else permissionError = "Canlı konuşma için mikrofon izni gerekli."
+        if (granted) continueStart() else { learnDevice = false; permissionError = "Canlı konuşma için mikrofon izni gerekli." }
     }
     private val capturePermission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val data = result.data
         if (result.resultCode == RESULT_OK && data != null) launchSession(data)
-        else permissionError = "Ekran paylaşımı iptal edildi."
+        else { learnDevice = false; permissionError = "Ekran paylaşımı iptal edildi." }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         keys = LiveKeyStore(this)
         hasKey = keys.load().isNotBlank()
+        learnDevice = savedInstanceState?.getBoolean("learn") ?: false
         requestedShare = savedInstanceState?.getBoolean("share") ?: false
         requestedControl = savedInstanceState?.getBoolean("control") ?: false
         enableEdgeToEdge()
@@ -67,12 +69,14 @@ class MainActivity : ComponentActivity() {
                 background = Color(0xFF101319), surface = Color(0xFF191E27),
                 onSurface = Color(0xFFE8EAF0), onBackground = Color(0xFFE8EAF0)
             )) {
-                var showBoot by remember { mutableStateOf(!bootPrefs.getBoolean("done", false) && !GeminiLiveService.state.value.active) }
+                var showBoot by remember { mutableStateOf(!bootPrefs.getBoolean("personalized", false) && !GeminiLiveService.state.value.active) }
                 if (showBoot) {
                     val prefs = remember { com.example.live.LivePreferences(this@MainActivity) }
-                    FirstBoot(prefs.name) { chosen ->
+                    FirstBoot(prefs.name) { chosen, learn ->
                         prefs.name = chosen
-                        bootPrefs.edit().putBoolean("done", true).apply()
+                        bootPrefs.edit().putBoolean("personalized", true).apply()
+                        hasKey = keys.load().isNotBlank()
+                        if (learn) { learnDevice = true; begin(true, true) }
                         showBoot = false
                     }
                     return@MaterialTheme
@@ -202,6 +206,7 @@ class MainActivity : ComponentActivity() {
                             if (!state.active) {
                                 TextButton(onClick = { showAssistantSettings = !showAssistantSettings }) { Text("Asistan ayarları") }
                                 if (showAssistantSettings) {
+                                    ProfileControls { learnDevice = true; begin(true, true) }
                                     OutlinedTextField(value = assistantName, onValueChange = { assistantName = it.take(32) },
                                         label = { Text("Asistan adı") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -288,12 +293,14 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("share", requestedShare)
         outState.putBoolean("control", requestedControl)
+        outState.putBoolean("learn", learnDevice)
         super.onSaveInstanceState(outState)
     }
     private fun begin(share: Boolean, control: Boolean) {
         if (GeminiLiveService.state.value.active) return
         permissionError = ""
         if (share && control && !AiDeviceAccessibilityService.isAccessibilityEnabled(this)) {
+            learnDevice = false
             permissionError = "Lumina erişilebilirlik iznini açıp dönün ve Otonom cihaz görevi düğmesine tekrar basın."
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); return
         }
@@ -310,7 +317,9 @@ class MainActivity : ComponentActivity() {
     }
     private fun launchSession(data: Intent?) {
         val intent = Intent(this, GeminiLiveService::class.java).setAction(GeminiLiveService.START)
+            .putExtra("learn_device", learnDevice && requestedControl && data != null)
             .putExtra(GeminiLiveService.EXTRA_CONTROL, requestedControl && data != null)
+        learnDevice = false
         if (data != null) intent.putExtra(GeminiLiveService.EXTRA_PROJECTION, data)
         runCatching { if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent) }
             .onFailure { permissionError = "Canlı servis başlatılamadı." }

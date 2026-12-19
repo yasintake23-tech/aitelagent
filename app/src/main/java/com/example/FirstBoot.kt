@@ -39,7 +39,7 @@ private val ink = Color(0xFF10151B)
 private val mono = FontFamily.Monospace
 
 @Composable
-internal fun FirstBoot(defaultName: String, done: (String) -> Unit) {
+internal fun FirstBoot(defaultName: String, done: (String, Boolean) -> Unit) {
     val ctx = LocalContext.current
     var stage by rememberSaveable { mutableStateOf(if (Build.VERSION.SDK_INT >= 33) 0 else 1) }
     var sound by rememberSaveable { mutableStateOf(true) }
@@ -53,11 +53,11 @@ internal fun FirstBoot(defaultName: String, done: (String) -> Unit) {
         val start = withFrameNanos { it }
         do {
             time = withFrameNanos { (it - start) / 1e9f }
-        } while (!flight || time < 3.8f)
+        } while (!flight || time < 4.6f)
     }
     val flying = stage == 4
     LaunchedEffect(flying, sound) { if (flying && sound) bootAudio(true) }
-    LaunchedEffect(flying) { if (flying) { delay(3750L); stage = 5 } }
+    LaunchedEffect(flying) { if (flying) { delay(4500L); stage = 5 } }
     Box(Modifier.fillMaxSize().background(if (stage < 4) Color.Black else Color.White)) {
         if (stage < 4) {
             Canvas(Modifier.fillMaxSize().semantics { contentDescription = "Henüz uyuyorum.." }) {
@@ -79,7 +79,7 @@ internal fun FirstBoot(defaultName: String, done: (String) -> Unit) {
                 }
             }
             val titles = listOf("Bildirimler","Mikrofon","Kamera","Erişilebilirlik servisi")
-            val notes = listOf("Canlı oturumun durumunu gösterir.","Sesli komutlarını duymamı sağlar.","İsteğe bağlı. Ekran paylaşımı için gerekmez.","Ekrandaki öğeleri okumamı ve senin adına dokunup kaydırmamı sağlar. Ayarlarda Lumina’yı seç.")
+            val notes = listOf("Canlı oturumun durumunu gösterir.","Sesli komutlarını duymamı sağlar.","İsteğe bağlı. Birazdan yüzünü ön kamerada görüp profil fotoğrafı kaydedebilirsin.","Ekrandaki öğeleri okumamı ve senin adına dokunup kaydırmamı sağlar. Ayarlarda Lumina’yı seç.")
             key(stage) {
                 var fade by remember { mutableStateOf(0f) }
                 LaunchedEffect(Unit) {
@@ -108,6 +108,8 @@ internal fun FirstBoot(defaultName: String, done: (String) -> Unit) {
                     TextButton(onClick = { stage++ }) { Text("Şimdilik geç", color = Color.LightGray) }
                 }
             }
+        } else if (stage >= 7) {
+            Personalize(stage, sound, { stage = it }) { done(name.trim(), it) }
         } else if (flying) {
             BootFlight { time }
         } else {
@@ -124,7 +126,7 @@ internal fun FirstBoot(defaultName: String, done: (String) -> Unit) {
                     if (enabled && i % 2 == 0) launch { bootAudio(false) }
                     delay(if (target[i] == '\n') 330L else 48L)
                 }
-                if (stage == 6) { delay(1100); done(name.trim()) }
+                if (stage == 6) { delay(1100); stage = 7 }
             }
             Column(Modifier.align(Alignment.Center).safeDrawingPadding().imePadding().padding(16.dp).widthIn(max = 560.dp)
                 .verticalScroll(rememberScrollState()).background(ink, RoundedCornerShape(16.dp)).padding(18.dp)) {
@@ -143,7 +145,7 @@ internal fun FirstBoot(defaultName: String, done: (String) -> Unit) {
             }
         }
         Row(Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(8.dp)) {
-            val tint = if (stage < 4) Color.LightGray else Color(0xFF54606C)
+            val tint = if (stage < 4 || stage >= 7) Color.LightGray else Color(0xFF54606C)
             TextButton(onClick = { sound = !sound }) { Text(if (sound) "Sesi kapat" else "Sesi aç", color = tint) }
             if (stage == 4) TextButton(onClick = { stage = 5 }) { Text("Geç", color = tint) }
         }
@@ -156,7 +158,7 @@ private fun BootFlight(clock: () -> Float) {
     val logs = remember { listOf("systemctl status lumina", "[ OK ] network.target", "tty1   /dev/input", "user@linux:~$ top", "PID   CPU   MEM   COMMAND", "024   2.3   1.1   init", "128  14.2   3.1   shell", "loading modules...", "127.0.0.1   localhost", "kernel: ready") }
     Canvas(Modifier.fillMaxSize()) {
         val c = drawContext.canvas.nativeCanvas
-        val t = (clock() / 3.75f).coerceIn(0f,1f)
+        val t = (clock() / 4.5f).coerceIn(0f,1f)
         val travel = 1f - (1f-t).pow(1.65f)
         val w = min(size.width, size.height * 1.3f)
         fun window(x: Float, y: Float, width: Float, tilt: Float, id: Int, last: Boolean = false) {
@@ -196,7 +198,7 @@ private fun BootFlight(clock: () -> Float) {
 
 private suspend fun bootAudio(wind: Boolean) = withContext(Dispatchers.IO) {
     val rate = 22050
-    val data = ShortArray(if (wind) rate*36/10 else 900)
+    val data = ShortArray(if (wind) rate*44/10 else 900)
     var low = 0f
     val random = Random(42)
     for (i in data.indices) {

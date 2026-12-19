@@ -13,6 +13,7 @@ import android.view.Gravity
 
 /** Non-touchable visual feedback, restricted to actual dispatched device gestures. */
 internal object LiveFinger {
+    var origin: (() -> Pair<Float,Float>)? = null
     private var remove: (() -> Unit)? = null
     fun show(context: Context, path: Path, duration: Long) {
         remove?.invoke()
@@ -21,13 +22,18 @@ internal object LiveFinger {
         val position = FloatArray(2)
         val density = context.resources.displayMetrics.density
         val start = android.graphics.RectF().also { path.computeBounds(it, true) }
+        val home = origin?.invoke()
         val view = object : View(context) {
             val paint = Paint(Paint.ANTI_ALIAS_FLAG)
             init { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
             var progress = 0f
             override fun onDraw(canvas: Canvas) {
                 if (!measure.getPosTan(measure.length * progress, position, null)) { position[0] = start.left; position[1] = start.top }
-                val x = position[0]; val y = position[1]
+                val targetX = position[0]; val targetY = position[1]
+                val approach = (progress * 5).coerceAtMost(1f)
+                val blend = android.view.animation.OvershootInterpolator(0.55f).getInterpolation(approach)
+                val x = (home?.first ?: targetX)*(1-blend)+targetX*blend
+                val y = (home?.second ?: targetY)*(1-blend)+targetY*blend
                 paint.color = 0x55419EFF
                 canvas.drawCircle(x, y, 19*density, paint)
                 paint.color = 0xFF51ACFF.toInt()
@@ -35,7 +41,8 @@ internal object LiveFinger {
                 // The fingertip is the touch coordinate; the palm trails it.
                 canvas.save()
                 canvas.translate(x, y)
-                canvas.scale(density, density)
+                val squeeze = kotlin.math.sin(progress * 3.141593f)
+                canvas.scale(density*(1+.09f*squeeze), density*(1-.28f*squeeze))
                 val hand = Path().apply {
                     moveTo(-3f, 3f); quadTo(-3f, -1f, 0f, -1f)
                     quadTo(3f, -1f, 3f, 3f); lineTo(3f, 13f)
@@ -56,7 +63,7 @@ internal object LiveFinger {
         }
         val params = WindowManager.LayoutParams(-1, -1, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.LEFT }
-        val animator = ValueAnimator.ofFloat(0f, 1f).apply { this.duration = duration.coerceAtLeast(240); addUpdateListener { view.progress = it.animatedValue as Float; view.invalidate() } }
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply { this.duration = duration.coerceAtLeast(240); interpolator = android.view.animation.LinearInterpolator(); addUpdateListener { view.progress = it.animatedValue as Float; view.invalidate() } }
         if (runCatching { wm.addView(view, params) }.isFailure) return
         remove = { animator.cancel(); runCatching { wm.removeViewImmediate(view) }; remove = null }
         animator.start()

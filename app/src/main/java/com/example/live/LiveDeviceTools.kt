@@ -324,7 +324,9 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
                 val native = findLiveNode(svc.rootInActiveWindow, node)
                     ?: return@withContext blocked("Düğme artık görünür değil. Yeniden oku.")
                 if (name == "long_press_node") {
-                    if (native.isLongClickable) native.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
+                    if (native.isLongClickable) native.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK).also { accepted ->
+                        if (accepted) LiveFinger.show(svc, Path().apply { moveTo(node.bounds.exactCenterX(),node.bounds.exactCenterY()) },650L)
+                    }
                     else if (!node.bounds.isEmpty && !LiveOverlay.blocks(node.bounds.centerX().toFloat(), node.bounds.centerY().toFloat()))
                         gesture(svc, Path().apply { moveTo(node.bounds.centerX().toFloat(), node.bounds.centerY().toFloat()) }, 650L)
                     else false
@@ -477,9 +479,10 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
             com.example.data.security.AgentLogStore.record(context, "WARN", "GeminiLive", "Gesture rejected by Android before callback")
             return false
         }
+        LiveFinger.show(svc, path, duration)
         val completed = withTimeoutOrNull(duration + 1500) { done.await() } ?: false
         com.example.data.security.AgentLogStore.record(context, if (completed) "INFO" else "WARN", "GeminiLive", "Gesture callback: completed=$completed, duration_ms=$duration")
-        if (completed) LiveFinger.show(svc, path, duration)
+        if (!completed) LiveFinger.close()
         return completed
     }
 }

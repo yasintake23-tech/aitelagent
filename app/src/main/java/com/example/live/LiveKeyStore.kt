@@ -24,6 +24,22 @@ internal class LiveKeyStore(context: Context) {
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
         }.generateKey()
     }
+    fun saveLocal(id: String, bytes: ByteArray) {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        val file = android.util.AtomicFile(java.io.File(directory, id))
+        val out = file.startWrite()
+        try { out.write(cipher.iv + cipher.doFinal(bytes)); file.finishWrite(out) }
+        catch (e: Exception) { file.failWrite(out); throw e }
+    }
+    private val directory = context.noBackupFilesDir
+    fun forget(id: String) = android.util.AtomicFile(java.io.File(directory, id)).delete()
+    fun local(id: String): ByteArray? = runCatching {
+        val bytes = android.util.AtomicFile(java.io.File(directory, id)).readFully()
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
+        cipher.doFinal(bytes.copyOfRange(12, bytes.size))
+    }.getOrNull()
     fun save(value: String) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())

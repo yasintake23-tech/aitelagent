@@ -1,6 +1,7 @@
 package com.example.live
 
 import android.content.Context
+import com.example.profile
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Color
@@ -22,25 +23,8 @@ internal class LiveOrb(context: Context) : View(context) {
     }
     override fun onAttachedToWindow() { super.onAttachedToWindow(); animator.start() }
     override fun onDetachedFromWindow() { animator.cancel(); super.onDetachedFromWindow() }
+    private val mood = context.profile().getInt("tone",0).coerceIn(0,5)
     override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        val x = width / 2f; val y = height / 2f; val r = minOf(x, y) * .72f
-        paint.color = Color.argb(45, 140, 182, 255)
-        canvas.drawCircle(x, y, r, paint)
-        paint.color = Color.rgb(169, 207, 255)
-        if (phase == "Konuşuyor") {
-            paint.strokeWidth = r * .16f; paint.strokeCap = Paint.Cap.ROUND
-            for (i in -2..2) {
-                val h = r * (.2f + .5f * kotlin.math.abs(sin(tick * 2 + i)))
-                canvas.drawLine(x + i*r*.3f, y-h, x+i*r*.3f, y+h, paint)
-            }
-        } else if (phase == "Düşünüyor" || phase == "Uyguluyor") {
-            for (i in 0..2) {
-                val a = tick + i * 2.094f
-                canvas.drawCircle(x+cos(a)*r*.65f, y+sin(a)*r*.65f, r*.16f, paint)
-            }
-        } else {
-            canvas.drawCircle(x, y, r * (.32f + .06f*sin(tick)), paint)
-        }
+        com.example.pixelFace(canvas, width.toFloat(), mood, tick, phase)
     }
 }

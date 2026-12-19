@@ -28,7 +28,7 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER
         setPadding(dp(4), dp(4), dp(4), dp(4))
-        background = bg(0xB8182033.toInt(), 26)
+        background = bg(0x99182033.toInt(), 26)
     }
     private fun label(value: String, size: Float) = TextView(service).apply {
         text = value; textSize = size; setTextColor(Color.WHITE); gravity = Gravity.CENTER
@@ -58,7 +58,7 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
     ).apply { gravity = Gravity.TOP or Gravity.START; x = dp(12); y = dp(100) }
     private var shown = false
     init {
-        panel.addView(orb, LinearLayout.LayoutParams(dp(44), dp(44)))
+        panel.addView(orb, LinearLayout.LayoutParams(dp(60), dp(60)))
         panel.addView(status)
         panel.addView(timer)
         panel.addView(step)
@@ -80,6 +80,11 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         var x = 0f; var y = 0f; var initialX = 0; var initialY = 0
         var dragged = false
         val slop = android.view.ViewConfiguration.get(service).scaledTouchSlop
+        LiveFinger.origin = {
+            val coords = IntArray(2)
+            orb.getLocationOnScreen(coords)
+            (coords[0]+orb.width*.8f) to (coords[1]+orb.height*.75f)
+        }
         orb.contentDescription = "Dinlemek için dokun, taşımak için sürükle"
         orb.setOnClickListener { bounce(orb); GeminiLiveService.listenNow() }
         orb.setOnTouchListener { _, event ->
@@ -144,7 +149,7 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
     }
     fun close() {
         if (shown) runCatching { wm.removeViewImmediate(panel) }
-        shown = false; bounds.setEmpty(); LiveFinger.close()
+        shown = false; LiveFinger.origin = null; bounds.setEmpty(); LiveFinger.close()
     }
 }
 
