@@ -86,6 +86,8 @@ dependencies {
   implementation(platform(libs.firebase.bom))
   // implementation(libs.accompanist.permissions)
   implementation(libs.androidx.activity.compose)
+  // Keep transitive Fragment compatible with ActivityResult APIs in release lint.
+  implementation("androidx.fragment:fragment:1.8.6")
   // implementation(libs.androidx.camera.camera2)
   // implementation(libs.androidx.camera.core)
   // implementation(libs.androidx.camera.lifecycle)
