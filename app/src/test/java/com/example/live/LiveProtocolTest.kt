@@ -19,7 +19,19 @@ class LiveProtocolTest {
         assertTrue(setup.has("outputAudioTranscription"))
         val defs = setup.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations")
         val names = (0 until defs.length()).map { defs.getJSONObject(it).getString("name") }.toSet()
-        assertEquals(setOf("read_screen", "click_node", "type_text", "navigate", "open_app", "list_apps", "submit_search", "finish_task"), names)
+        assertEquals(setOf("read_screen", "click_node", "type_text", "navigate", "open_app", "list_apps", "submit_search", "finish_task", "checkpoint", "tap_at", "swipe_at"), names)
+    }
+    @Test fun resumptionAndCoordinates() {
+        assertEquals("saved", LiveProtocol.setup(true, "saved").getJSONObject("setup").getJSONObject("sessionResumption").getString("handle"))
+        assertEquals(0f to 0f, LiveGeometry.point(0, 0, 1080, 2400))
+        assertEquals(1079f to 2399f, LiveGeometry.point(1000, 1000, 1080, 2400))
+        assertNull(LiveGeometry.point(1001, 0, 1080, 2400))
+        assertNull(LiveGeometry.point(0, -1, 1080, 2400))
+    }
+    @Test fun pcmGainSaturatesWithoutWrapping() {
+        assertArrayEquals(byteArrayOf(-1, 127, 0, -128), LiveAudio.boost(byteArrayOf(-1, 127, 0, -128)))
+        assertArrayEquals(byteArrayOf(0, 0), LiveAudio.boost(byteArrayOf(0, 0)))
+        assertArrayEquals(byteArrayOf(13, 0), LiveAudio.boost(byteArrayOf(10, 0)))
     }
     @Test fun controlModeIsExplicitInSetup() {
         val enabled = LiveProtocol.setup(true).getJSONObject("setup").getJSONObject("systemInstruction").getJSONArray("parts").getJSONObject(0).getString("text")
@@ -48,3 +60,4 @@ class LiveProtocolTest {
         assertFalse(response.getJSONObject("response").getBoolean("ok"))
     }
 }
+

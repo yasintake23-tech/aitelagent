@@ -22,10 +22,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 
-internal class LiveDeviceTools(private val context: Context, private val enabled: () -> Boolean) {
+internal class LiveDeviceTools(private val context: Context, private val frameAt: () -> Long, private val enabled: () -> Boolean) {
     private var observation: ScreenSnapshot? = null
     private var observationId = ""
     private var observedAt = 0L
+    private var lastGestureAt = 0L
     private var failures = 0
     private var steps = 0
     fun resetTask() { observation = null; observationId = ""; steps = 0; failures = 0 }
@@ -72,11 +73,13 @@ internal class LiveDeviceTools(private val context: Context, private val enabled
     private fun summary(s: ScreenSnapshot): JSONObject {
         observation = null
         if (sensitive(s)) return blocked("Hassas ekran: kullanıcı devam etmeli.")
-        if (s.packageName.isBlank() || s.nodeCount == 0) return blocked("Erişilebilirlik ekranı henüz hazır değil. Yeniden oku.")
+        if (s.packageName.isBlank()) return blocked("Erişilebilirlik ekranı henüz hazır değil. Yeniden oku.")
         observation = s
         observationId = java.util.UUID.randomUUID().toString()
         observedAt = SystemClock.elapsedRealtime()
         return json("ok" to true, "screen_id" to observationId, "package" to s.packageName,
+            "visual_available" to (SystemClock.elapsedRealtime() - frameAt() < 3500 && frameAt() > 0),
+            "coordinate_space" to "0..1000 full display",
             "own_screen" to (s.packageName == context.packageName),
             "texts" to JSONArray(if (s.packageName == context.packageName) listOf("Lumina açık. open_app ile uygulama aç veya navigate home kullan.") else s.texts.take(35).map { it.take(160) }),
             "nodes" to JSONArray().apply {
@@ -103,7 +106,7 @@ internal class LiveDeviceTools(private val context: Context, private val enabled
                 put(json("name" to it.loadLabel(context.packageManager).toString(), "package" to it.activityInfo.packageName))
             }
         })
-        if (steps >= 30 || failures >= 3) return@withContext blocked("Kontrol güvenlik sınırına ulaştı. Oturumu yeniden başlatın.")
+        if (steps >= 240) return@withContext blocked("Görev eylem sınırına ulaştı; finish_task ile sonucu bildir.")
         val before = svc.inspectCurrentScreen()
         val leavingScreen = name == "navigate" && args.optString("direction") in setOf("home", "back")
         if (sensitive(before) && !leavingScreen) return@withContext blocked("Hassas ekran: işlemi kullanıcı yapmalı.")
@@ -119,6 +122,34 @@ internal class LiveDeviceTools(private val context: Context, private val enabled
         steps++
         var expectedPackage: String? = null
         val executed = when (name) {
+            "tap_at", "swipe_at" -> {
+                if (frameAt() <= lastGestureAt || SystemClock.elapsedRealtime() - frameAt() > 3500 ||
+                    observation?.let { fingerprint(it) } != beforeFp)
+                    return@withContext blocked("Görsel güncel değil. Yeni video karesini ve ekranı oku.")
+                val size = fullDisplaySize(svc)
+                fun point(x: String, y: String): Pair<Float, Float>? =
+                    LiveGeometry.point(args.optInt(x, -1), args.optInt(y, -1), size.first, size.second)
+                val start = (if (name == "tap_at") point("x", "y") else point("x1", "y1"))
+                    ?: return@withContext blocked("Koordinatlar 0–1000 aralığında olmalı.")
+                val end = (if (name == "tap_at") start else point("x2", "y2"))
+                    ?: return@withContext blocked("Bitiş koordinatı geçersiz.")
+                if (LiveOverlay.blocks(start.first, start.second) || LiveOverlay.blocks(end.first, end.second))
+                    return@withContext blocked("Yüzen panel burada; kullanıcı paneli taşıyabilir.")
+                val target = if (name == "tap_at") args.optString("target") else "Kaydırma"
+                if (!validTarget(target) || !SafetyGuardian.evaluateAction(
+                        if (name == "tap_at") "CLICK_COORD" else "SWIPE", target, snapshot = before).allowed)
+                    return@withContext blocked("Bu görsel eylem güvenli değil.")
+                if (name == "tap_at") {
+                    val hits = (before.clickableNodes + before.editableNodes).filter { it.bounds.contains(start.first.toInt(), start.second.toInt()) }
+                    if (hits.any { label(it).isNotBlank() && (!validTarget(label(it)) ||
+                        !SafetyGuardian.evaluateAction("CLICK_COORD", label(it), it, before).allowed) })
+                        return@withContext blocked("Koordinatta hassas hedef var; kullanıcı devam etmeli.")
+                    if (passwordAt(svc.rootInActiveWindow, start.first.toInt(), start.second.toInt()))
+                        return@withContext blocked("Hassas alan.")
+                }
+                gesture(svc, Path().apply { moveTo(start.first, start.second)
+                    if (name == "swipe_at") lineTo(end.first, end.second) }, if (name == "tap_at") 80L else 400L)
+            }
             "click_node" -> {
                 val i = args.optInt("node_id", -1)
                 val observed = observation?.let { nodes(it).getOrNull(i) }
@@ -126,7 +157,7 @@ internal class LiveDeviceTools(private val context: Context, private val enabled
                 val node = nodes(before).firstOrNull { it == observed }
                     ?: return@withContext blocked("Hedef değişti. read_screen çağır.")
                 val label = label(node)
-                if (!validTarget(label) || !SafetyGuardian.evaluateAction("CLICK_NODE", label, node, before).allowed)
+                if ((label.isNotBlank() && !validTarget(label)) || !SafetyGuardian.evaluateAction("CLICK_NODE", label, node, before).allowed)
                     return@withContext blocked("Bu düğme güvenli değil; kullanıcı elle işlem yapmalı.")
                 val native = findLiveNode(svc.rootInActiveWindow, node)
                     ?: return@withContext blocked("Düğme artık görünür değil. Yeniden oku.")
@@ -189,6 +220,7 @@ internal class LiveDeviceTools(private val context: Context, private val enabled
             }
             else -> return@withContext blocked("Bilinmeyen araç.")
         }
+        if (executed) lastGestureAt = SystemClock.elapsedRealtime()
         if (!executed) { failures++; return@withContext blocked("Android eylemi kabul etmedi.") }
         svc.awaitScreenSettled(if (name == "open_app") 2200 else 1400, 300)
         val after = svc.inspectCurrentScreen()
@@ -202,8 +234,8 @@ internal class LiveDeviceTools(private val context: Context, private val enabled
             "screen" to summary(after))
     }
     private suspend fun swipe(svc: AiDeviceAccessibilityService, direction: String): Boolean {
-        val dm = svc.resources.displayMetrics
-        val w = dm.widthPixels.toFloat(); val h = dm.heightPixels.toFloat()
+        val (width, height) = fullDisplaySize(svc)
+        val w = width.toFloat(); val h = height.toFloat()
         val path = Path().apply {
             when (direction) {
                 "up" -> { moveTo(w*.5f,h*.72f); lineTo(w*.5f,h*.3f) }
@@ -212,8 +244,25 @@ internal class LiveDeviceTools(private val context: Context, private val enabled
                 else -> { moveTo(w*.2f,h*.5f); lineTo(w*.8f,h*.5f) }
             }
         }
+        return gesture(svc, path, 320)
+    }
+    private fun passwordAt(root: AccessibilityNodeInfo?, x: Int, y: Int): Boolean {
+        if (root == null) return false
+        val bounds = Rect()
+        root.getBoundsInScreen(bounds)
+        if (root.isPassword && bounds.contains(x, y)) return true
+        return (0 until root.childCount).any { passwordAt(root.getChild(it), x, y) }
+    }
+    @Suppress("DEPRECATION")
+    private fun fullDisplaySize(svc: AiDeviceAccessibilityService): Pair<Int, Int> {
+        val metrics = android.util.DisplayMetrics()
+        (svc.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.getRealMetrics(metrics)
+        return metrics.widthPixels to metrics.heightPixels
+    }
+    private suspend fun gesture(svc: AiDeviceAccessibilityService, path: Path, duration: Long): Boolean {
+        if (!enabled()) return false
         val done = CompletableDeferred<Boolean>()
-        val gesture = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 320)).build()
+        val gesture = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, duration)).build()
         if (!svc.dispatchGesture(gesture, object : android.accessibilityservice.AccessibilityService.GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) { done.complete(true) }
             override fun onCancelled(gestureDescription: GestureDescription?) { done.complete(false) }
@@ -221,3 +270,4 @@ internal class LiveDeviceTools(private val context: Context, private val enabled
         return withTimeoutOrNull(2000) { done.await() } ?: false
     }
 }
+

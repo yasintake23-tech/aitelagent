@@ -139,6 +139,7 @@ class MainActivity : ComponentActivity() {
                                 }
                                 if (state.sharing) Text(if (state.control) "Ekran paylaşımı · Kontrol açık" else "Ekran paylaşımı · Salt izleme",
                                     color = Color(0xFFADC8FF), modifier = Modifier.padding(top = 12.dp))
+                                TextButton(onClick = { GeminiLiveService.toggleSpeaker() }) { Text(if (state.speaker) "Asistan sesini kapat" else "Asistan sesini aç") }
                                 Spacer(Modifier.height(20.dp))
                                 OutlinedTextField(value = prompt, onValueChange = { prompt = it },
                                     modifier = Modifier.fillMaxWidth(), label = { Text(if (state.control) "Görev yaz • Örn. YouTube'u aç" else "Gemini'ye yaz") }, enabled = state.connected,
@@ -214,3 +215,4 @@ class MainActivity : ComponentActivity() {
         startService(Intent(this, GeminiLiveService::class.java).setAction(GeminiLiveService.STOP))
     }
 }
+

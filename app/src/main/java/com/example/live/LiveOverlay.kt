@@ -1,0 +1,104 @@
+package com.example.live
+
+import android.content.Context
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.LinearLayout
+import android.widget.TextView
+import com.example.service.AiDeviceAccessibilityService
+
+/** Session-only accessibility overlay: no additional system overlay permission. */
+internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
+    companion object {
+        private val bounds = Rect()
+        fun blocks(x: Float, y: Float): Boolean = bounds.contains(x.toInt(), y.toInt())
+    }
+    private val wm = service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private fun dp(value: Int) = (value * service.resources.displayMetrics.density).toInt()
+    private fun bg(color: Int, radius: Int) = GradientDrawable().apply {
+        setColor(color); cornerRadius = dp(radius).toFloat()
+    }
+    private val panel = LinearLayout(service).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+        setPadding(dp(8), dp(8), dp(8), dp(6))
+        background = bg(0xEE182033.toInt(), 26)
+    }
+    private fun label(value: String, size: Float) = TextView(service).apply {
+        text = value; textSize = size; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+        setPadding(dp(4), dp(6), dp(4), dp(6))
+    }
+    private val orb = label("●", 27f).apply { background = bg(0xFF536DFE.toInt(), 30) }
+    private val status = label("Bağlanıyor", 12f)
+    private val mic = label("Mik. açık", 11f)
+    private val sound = label("Ses açık", 11f)
+    private val stop = label("Durdur", 11f).apply { setTextColor(0xFFFFADAE.toInt()) }
+    private val params = WindowManager.LayoutParams(
+        dp(150), WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+        PixelFormat.TRANSLUCENT
+    ).apply { gravity = Gravity.TOP or Gravity.START; x = dp(12); y = dp(100) }
+    private var shown = false
+    init {
+        panel.addView(orb, LinearLayout.LayoutParams(dp(52), dp(52)))
+        panel.addView(status)
+        panel.addView(LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(mic, LinearLayout.LayoutParams(0, dp(40), 1f))
+            addView(sound, LinearLayout.LayoutParams(0, dp(40), 1f))
+        })
+        panel.addView(stop, LinearLayout.LayoutParams(-1, dp(36)))
+        mic.setOnClickListener { GeminiLiveService.toggleMicrophone() }
+        sound.setOnClickListener { GeminiLiveService.toggleSpeaker() }
+        stop.setOnClickListener { GeminiLiveService.stopLive() }
+        var x = 0f; var y = 0f; var initialX = 0; var initialY = 0
+        orb.contentDescription = "Lumina, taşımak için sürükle"
+        orb.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { x = event.rawX; y = event.rawY; initialX = params.x; initialY = params.y; true }
+                MotionEvent.ACTION_MOVE -> {
+                    val dm = android.util.DisplayMetrics()
+                    @Suppress("DEPRECATION")
+                    wm.defaultDisplay.getRealMetrics(dm)
+                    params.x = (initialX + event.rawX - x).toInt().coerceIn(0, (dm.widthPixels - panel.width).coerceAtLeast(0))
+                    params.y = (initialY + event.rawY - y).toInt().coerceIn(0, (dm.heightPixels - panel.height).coerceAtLeast(0))
+                    runCatching { wm.updateViewLayout(panel, params) }; panel.post { measureBounds() }; true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> true
+                else -> false
+            }
+        }
+        panel.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> measureBounds() }
+    }
+    private fun measureBounds() {
+        if (!shown || !panel.isAttachedToWindow) return
+        val location = IntArray(2); panel.getLocationOnScreen(location)
+        bounds.set(location[0], location[1], location[0] + panel.width, location[1] + panel.height)
+    }
+    fun show() {
+        if (shown) return
+        wm.addView(panel, params); shown = true
+        panel.post { measureBounds() }
+    }
+    fun update(state: LiveUiState) {
+        status.text = state.phase
+        orb.background = bg(when (state.phase) {
+            "Uyguluyor" -> 0xFF17A673.toInt()
+            "Düşünüyor" -> 0xFFB880FF.toInt()
+            "Konuşuyor" -> 0xFF417BEA.toInt()
+            else -> 0xFF536DFE.toInt()
+        }, 30)
+        mic.text = if (state.mic) "Mik. açık" else "Mik. kapalı"
+        sound.text = if (state.speaker) "Ses açık" else "Ses kapalı"
+    }
+    fun close() {
+        if (shown) runCatching { wm.removeViewImmediate(panel) }
+        shown = false; bounds.setEmpty()
+    }
+}

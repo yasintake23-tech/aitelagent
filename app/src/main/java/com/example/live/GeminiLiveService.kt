@@ -35,6 +35,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
@@ -53,7 +54,7 @@ import java.util.concurrent.ConcurrentHashMap
 data class LiveUiState(
     val active: Boolean = false, val connected: Boolean = false,
     val sharing: Boolean = false, val control: Boolean = false,
-    val mic: Boolean = false, val status: String = "Hazır",
+    val mic: Boolean = false, val speaker: Boolean = true, val phase: String = "Hazır", val status: String = "Hazır",
     val userText: String = "", val assistantText: String = ""
 )
 
@@ -68,6 +69,8 @@ class GeminiLiveService : Service() {
         @Volatile private var instance: GeminiLiveService? = null
         fun sendText(text: String) { instance?.sendPrompt(text) }
         fun toggleMicrophone() { instance?.toggleMic() }
+        fun toggleSpeaker() { instance?.toggleSound() }
+        fun stopLive() { instance?.finish("Oturum durduruldu") }
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val client = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).readTimeout(0, TimeUnit.SECONDS).build()
@@ -78,8 +81,21 @@ class GeminiLiveService : Service() {
     @Volatile private var socket: WebSocket? = null
     @Volatile private var ready = false
     @Volatile private var muted = false
+    @Volatile private var speakerMuted = false
+    private var overlay: LiveOverlay? = null
+    private var resumeHandle: String? = null
+    private var reconnects = 0
+    private var reconnectJob: Job? = null
+    private var resumePending = false
+    private var apiKey = ""
+    private var checkpoint = ""
+    private val recentActions = ArrayDeque<String>()
+    private var continuationJob: Job? = null
+    private var watchdog: Job? = null
+    private var lastResponseAt = 0L
     @Volatile private var running = false
     @Volatile private var frameAt = 0L
+    @Volatile private var fullFrame = true
     @Volatile private var projectionActive = false
     private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
@@ -110,8 +126,10 @@ class GeminiLiveService : Service() {
         taskEpoch++
         taskCalls = 0
         continuations = 0
+        checkpoint = ""; recentActions.clear(); continuationJob?.cancel()
         taskFinished = false
         userCommand = command
+        lastResponseAt = SystemClock.elapsedRealtime()
         taskActive = mutableState.value.control && isDeviceTask(command)
         if (::tools.isInitialized) tools.resetTask()
     }
@@ -148,9 +166,22 @@ class GeminiLiveService : Service() {
             if (data != null) startProjection(data)
             val control = projectionActive && intent.getBooleanExtra(EXTRA_CONTROL, false)
             mutableState.value = mutableState.value.copy(sharing = projectionActive, control = control)
-            tools = LiveDeviceTools(this) { running && ready && projectionActive && mutableState.value.control &&
+            tools = LiveDeviceTools(this, { if (fullFrame) frameAt else 0L }) { running && ready && projectionActive && mutableState.value.control &&
                 !getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked }
+            apiKey = key
+            if (control) com.example.service.AiDeviceAccessibilityService.instance?.let { svc ->
+                runCatching { LiveOverlay(svc).also { overlay = it; it.show() } }
+                    .onFailure { log("Yüzen panel açılamadı", "WARN") }
+                scope.launch { state.collect { overlay?.update(it) } }
+            }
             connect(key)
+            watchdog = scope.launch {
+                while (isActive) {
+                    delay(5000)
+                    if (ready && taskActive && !taskFinished && toolJob?.isActive != true &&
+                        SystemClock.elapsedRealtime() - lastResponseAt > 35000) reconnect("Görev yanıtı zaman aşımı")
+                }
+            }
         } catch (_: Exception) {
             finish("Canlı oturum başlatılamadı. İzinleri kontrol edin.")
         }
@@ -174,33 +205,54 @@ class GeminiLiveService : Service() {
             .toHttpUrl().newBuilder().addQueryParameter("key", key).build()
         socket = client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (running) webSocket.send(LiveProtocol.setup(mutableState.value.control).toString()) else webSocket.cancel()
+                if (running) webSocket.send(LiveProtocol.setup(mutableState.value.control, resumeHandle).toString()) else webSocket.cancel()
             }
             override fun onMessage(webSocket: WebSocket, text: String) {
-                scope.launch { if (running) handle(text) }
+                scope.launch { if (running && socket === webSocket) handle(text) }
             }
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) = onMessage(webSocket, bytes.utf8())
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                scope.launch { if (running) finish("Gemini bağlantısı başarısız" + (response?.code?.let { " (HTTP $it)" } ?: "") + ". Anahtar, kota ve ağı kontrol edin.") }
+                scope.launch { if (running && socket === webSocket) {
+                    if (response?.code in listOf(400, 401, 403, 429)) finish("Gemini bağlantısı başarısız (HTTP ${response?.code}).")
+                    else reconnect("Bağlantı kesildi")
+                } }
             }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 webSocket.close(1000, null)
-                scope.launch { if (running) finish("Gemini oturumu kapandı ($code). Yeniden başlatabilirsiniz.") }
+                scope.launch { if (running && socket === webSocket) reconnect("Bağlantı kapandı ($code)") }
             }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                scope.launch { if (running) finish("Gemini oturumu kapandı ($code).") }
+                scope.launch { if (running && socket === webSocket) reconnect("Bağlantı kapandı ($code)") }
             }
         })
-        setupTimer = scope.launch { delay(18000); if (!ready) finish("Gemini Live bağlantı zaman aşımı.") }
+        setupTimer?.cancel(); setupTimer = scope.launch { delay(18000); if (!ready) reconnect("Bağlantı zaman aşımı") }
     }
 
+    private fun reconnect(reason: String) {
+        if (!running || reconnectJob?.isActive == true) return
+        if (reconnects >= 5) { finish("Bağlantı geri yüklenemedi. Yeni oturum başlatın."); return }
+        reconnects++
+        ready = false; resumePending = taskActive && !taskFinished
+        continuationJob?.cancel(); toolJob?.cancel()
+        taskEpoch++; setupTimer?.cancel()
+        val previous = socket; socket = null; previous?.cancel()
+        drainPlayback()
+        mutableState.value = mutableState.value.copy(connected = false, phase = "Bağlanıyor", status = "Bağlantı yenileniyor…")
+        log("$reason; yeniden bağlantı $reconnects")
+        reconnectJob = scope.launch { delay((750L * reconnects).coerceAtMost(4000)); connect(apiKey) }
+    }
+    private fun continuationText(): String = """Kullanıcının önceki görevini sürdür: $userCommand
+        Doğrulanmış ilerleme: $checkpoint
+        Son araç durumları: ${recentActions.joinToString("; ")}
+        Önce read_screen ile mevcut durumu doğrula. Daha önce gönderilen eylemi körlemesine tekrarlama.
+        Alternatif güvenli yolları dene. Kalan adımları tamamla, finish_task ile bildir.""".trimIndent()
     private fun send(data: JSONObject): Boolean = running && socket?.send(data.toString()) == true
     private fun sendPrompt(prompt: String) {
         if (!ready || prompt.isBlank()) return
         val value = prompt.trim().take(4000)
         if (value.lowercase() in setOf("dur", "durdur", "iptal")) { finish("Oturum durduruldu"); return }
         beginUserTurn(value)
-        mutableState.value = mutableState.value.copy(userText = value, assistantText = "", status = if (taskActive) "Görev başlatılıyor…" else "Gemini düşünüyor…")
+        mutableState.value = mutableState.value.copy(userText = value, assistantText = "", phase = "Düşünüyor", status = if (taskActive) "Görev başlatılıyor…" else "Gemini düşünüyor…")
         newTurn = false
         if (!send(LiveProtocol.text(value))) finish("Mesaj gönderilemedi.")
     }
@@ -210,6 +262,12 @@ class GeminiLiveService : Service() {
         mutableState.value = mutableState.value.copy(mic = !muted)
         if (muted && ready) send(json("realtimeInput" to json("audioStreamEnd" to true)))
     }
+    private fun toggleSound() {
+        speakerMuted = !speakerMuted
+        playback?.setVolume(if (speakerMuted) 0f else 1f)
+        if (speakerMuted) drainPlayback()
+        mutableState.value = mutableState.value.copy(speaker = !speakerMuted)
+    }
     private fun drainPlayback() {
         while (audioQueue.tryReceive().isSuccess) { }
         runCatching { playback?.pause(); playback?.flush(); playback?.play() }
@@ -217,15 +275,32 @@ class GeminiLiveService : Service() {
 
     private fun handle(raw: String) {
         val message = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        if (message.has("serverContent") || message.has("toolCall") || message.has("setupComplete")) lastResponseAt = SystemClock.elapsedRealtime()
         if (message.has("setupComplete")) {
             if (ready) return
             ready = true; setupTimer?.cancel()
+            val connectedSocket = socket
+            scope.launch { delay(60000); if (ready && socket === connectedSocket) reconnects = 0 }
             log("WebSocket setup tamamlandı; ms=" + (SystemClock.elapsedRealtime() - startedAt))
-            mutableState.value = mutableState.value.copy(connected = true, status = "Canlı • Dinliyor")
-            try { startAudio() } catch (_: Exception) { finish("Mikrofon veya ses çıkışı başlatılamadı.") }
+            mutableState.value = mutableState.value.copy(connected = true, phase = "Dinliyor", status = "Canlı • Dinliyor")
+            try { if (audioRecord == null) startAudio() } catch (_: Exception) { finish("Mikrofon veya ses çıkışı başlatılamadı.") }
+            if (resumePending) {
+                resumePending = false
+                continuationJob = scope.launch {
+                    delay(1200)
+                    if (running && ready && taskActive && !taskFinished) send(LiveProtocol.text(continuationText()))
+                }
+            }
         }
-        if (message.has("error")) { finish("Gemini API hatası. Model erişimi ve kotayı kontrol edin."); return }
-        if (message.has("goAway")) { finish("Gemini oturum süresi doluyor. Yeni oturum başlatın."); return }
+        message.optJSONObject("sessionResumptionUpdate")?.let {
+            if (it.optBoolean("resumable")) it.optString("newHandle").takeIf { h -> h.isNotBlank() }?.let { h -> resumeHandle = h }
+        }
+        if (message.has("error")) {
+            if (resumeHandle != null && !ready) { resumeHandle = null; reconnect("Oturum anahtarı reddedildi; görev yerel kontrol noktasından sürdürülüyor") }
+            else finish("Gemini API hatası. Model erişimi ve kotayı kontrol edin.")
+            return
+        }
+        if (message.has("goAway")) { reconnect("Gemini oturum yenilemesi"); return }
         val cancellation = message.optJSONObject("toolCallCancellation")?.optJSONArray("ids")
         if (cancellation != null) {
             for (i in 0 until cancellation.length()) cancelledCalls.add(cancellation.optString(i))
@@ -233,11 +308,11 @@ class GeminiLiveService : Service() {
         }
         val content = message.optJSONObject("serverContent")
         if (content != null) {
-            if (content.optBoolean("interrupted")) { drainPlayback(); toolJob?.cancel(); taskActive = false; taskEpoch++; newTurn = true }
+            if (content.optBoolean("interrupted")) { drainPlayback(); toolJob?.cancel(); taskEpoch++; newTurn = true; continuationJob?.cancel(); taskActive = false; taskFinished = true }
             val input = content.optJSONObject("inputTranscription")?.optString("text").orEmpty()
             if (input.isNotBlank()) {
                 if (newTurn) { beginUserTurn(""); mutableState.value = mutableState.value.copy(userText = "", assistantText = ""); newTurn = false }
-                mutableState.value = mutableState.value.copy(userText = (mutableState.value.userText + input).takeLast(3000))
+                mutableState.value = mutableState.value.copy(userText = (mutableState.value.userText + input).takeLast(3000), phase = "Dinliyor")
                 userCommand = mutableState.value.userText
                 if (!taskFinished && mutableState.value.control && isDeviceTask(userCommand)) taskActive = true
                 val spoken = mutableState.value.userText.trim().trimEnd('.', '!', '?').lowercase(java.util.Locale("tr"))
@@ -245,31 +320,33 @@ class GeminiLiveService : Service() {
             }
             val output = content.optJSONObject("outputTranscription")?.optString("text").orEmpty()
             if (output.isNotBlank()) mutableState.value = mutableState.value.copy(
-                assistantText = (mutableState.value.assistantText + output).takeLast(6000), status = "Gemini konuşuyor…")
+                assistantText = (mutableState.value.assistantText + output).takeLast(6000), phase = "Konuşuyor", status = "Gemini konuşuyor…")
             val parts = content.optJSONObject("modelTurn")?.optJSONArray("parts")
             if (parts != null) for (i in 0 until parts.length()) {
                 val inline = parts.optJSONObject(i)?.optJSONObject("inlineData") ?: continue
                 if (inline.optString("mimeType").startsWith("audio/")) {
                     val bytes = runCatching { Base64.decode(inline.optString("data"), Base64.DEFAULT) }.getOrNull()
-                    if (bytes != null) audioQueue.trySend(bytes)
+                    if (bytes != null && !speakerMuted) { mutableState.value = mutableState.value.copy(phase = "Konuşuyor"); audioQueue.trySend(bytes) }
                 }
             }
             if (content.optBoolean("turnComplete")) {
-                if (taskActive && !taskFinished && continuations < 3 && taskCalls < 60 && mutableState.value.control) {
+                if (taskActive && !taskFinished && continuations < 24 && taskCalls < 480 && mutableState.value.control) {
                     val epoch = taskEpoch
                     continuations++
-                    mutableState.value = mutableState.value.copy(status = "Görev sürüyor • adım " + taskCalls)
-                    scope.launch {
-                        delay(350)
+                    mutableState.value = mutableState.value.copy(phase = "Düşünüyor", status = "Görev sürüyor • adım " + taskCalls)
+                    continuationJob?.cancel()
+                    continuationJob = scope.launch {
+                        delay(650)
                         if (running && ready && taskEpoch == epoch && taskActive && !taskFinished) {
-                            send(LiveProtocol.text("Önceki kullanıcı görevini sürdür. Ekranı yeniden okuyarak kalan güvenli adımları araçlarla tamamla. Sonucu finish_task ile bildir."))
+                            send(LiveProtocol.text(continuationText()))
                         }
                     }
                 } else {
-                    if (taskActive && !taskFinished) log("Görev ilerleme sınırına ulaştı.", "WARN")
+                    val hitLimit = taskActive && !taskFinished
+                    if (hitLimit) log("Görev ilerleme sınırına ulaştı.", "WARN")
                     taskActive = false
                     newTurn = true
-                    mutableState.value = mutableState.value.copy(status = if (taskFinished) "Görev sonlandı • Dinliyor" else "Canlı • Dinliyor")
+                    mutableState.value = mutableState.value.copy(phase = "Dinliyor", status = if (hitLimit) "Görev sınırına ulaştı • yeni komut bekleniyor" else if (taskFinished) "Görev sonlandı • Dinliyor" else "Canlı • Dinliyor")
                 }
             }
         }
@@ -285,7 +362,7 @@ class GeminiLiveService : Service() {
                     completedCalls.add(id)
                     toolCount++
                     val toolStart = SystemClock.elapsedRealtime()
-                    mutableState.value = mutableState.value.copy(status = "Cihaz işlemi: $name")
+                    mutableState.value = mutableState.value.copy(phase = "Uyguluyor", status = "Cihaz işlemi: $name")
                     val args = call.optJSONObject("args") ?: JSONObject()
                     val result = try {
                         when {
@@ -302,10 +379,18 @@ class GeminiLiveService : Service() {
                             taskFinished -> json("ok" to false, "error" to "Görev sona erdi; yeni komut bekleniyor.")
                             !mutableState.value.control -> json("ok" to false, "error" to "Cihaz görevi modunu başlat; canlı konuşma modu cihaz kontrolü yapmaz.")
                             userCommand.isBlank() -> json("ok" to false, "error" to "Kullanıcı komutunun transkripsiyonu bekleniyor.")
-                            taskCalls >= 60 -> json("ok" to false, "error" to "Görev araç sınırı. finish_task ile dur.")
+                            taskCalls >= 480 -> json("ok" to false, "error" to "Görev araç sınırı. finish_task ile dur.")
+                            name == "checkpoint" -> {
+                                checkpoint = args.optString("progress").take(1800)
+                                json("ok" to true)
+                            }
                             else -> {
                                 taskActive = true
                                 taskCalls++
+                                if (name !in setOf("read_screen", "list_apps")) {
+                                    recentActions.addLast("$name: başlatıldı; sonucu ekrandan kontrol et")
+                                    while (recentActions.size > 16) recentActions.removeFirst()
+                                }
                                 withTimeoutOrNull(10000) { tools.execute(name, args) }
                                     ?: json("ok" to false, "error" to "Eylem zaman aşımı")
                             }
@@ -313,10 +398,17 @@ class GeminiLiveService : Service() {
                     }
                     catch (e: CancellationException) { throw e }
                     catch (_: Exception) { json("ok" to false, "error" to "Cihaz işlemi başarısız") }
+                    if (name !in setOf("read_screen", "list_apps", "checkpoint", "finish_task")) {
+                        recentActions.addLast("$name: ok=${result.optBoolean("ok")}, dispatched=${result.optBoolean("dispatched")}")
+                        while (recentActions.size > 16) recentActions.removeFirst()
+                    }
                     log("Araç #" + toolCount + ": " + name.take(40).filter { it.isLetterOrDigit() || it == '_' } + "; ok=" + result.optBoolean("ok") + "; ms=" + (SystemClock.elapsedRealtime() - toolStart) + if (result.has("error")) "; hata=" + result.optString("error").take(120) else "")
                     if (id !in cancelledCalls && running) responses.put(json("id" to id, "name" to name, "response" to result))
                 }
-                if (responses.length() > 0 && taskEpoch == requestEpoch) send(LiveProtocol.response(responses))
+                if (responses.length() > 0 && taskEpoch == requestEpoch) {
+                    send(LiveProtocol.response(responses))
+                    mutableState.value = mutableState.value.copy(phase = "Düşünüyor")
+                }
             }
         }
     }
@@ -331,15 +423,15 @@ class GeminiLiveService : Service() {
         if (AcousticEchoCanceler.isAvailable()) echoCanceler = runCatching { AcousticEchoCanceler.create(rec.audioSessionId)?.apply { setEnabled(true) } }.getOrNull()
         val playSize = AudioTrack.getMinBufferSize(24000, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT).coerceAtLeast(9600)
         val track = AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
             .setAudioFormat(AudioFormat.Builder().setSampleRate(24000).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
             .setBufferSizeInBytes(playSize).setTransferMode(AudioTrack.MODE_STREAM).build()
         playback = track
         check(track.state == AudioTrack.STATE_INITIALIZED)
-        track.play(); rec.startRecording()
+        track.setVolume(if (speakerMuted) 0f else 1f); track.play(); rec.startRecording()
         playbackJob = scope.launch(Dispatchers.IO) {
-            for (bytes in audioQueue) if (running) runCatching { track.write(bytes, 0, bytes.size) }
+            for (bytes in audioQueue) if (running) runCatching { track.write(LiveAudio.boost(bytes), 0, bytes.size) }
         }
         audioJob = scope.launch(Dispatchers.IO) {
             val buffer = ByteArray(3200)
@@ -348,8 +440,7 @@ class GeminiLiveService : Service() {
                     val n = rec.read(buffer, 0, buffer.size)
                     if (n < 0) throw IllegalStateException("audio")
                     if (n > 0 && !muted && ready && (socket?.queueSize() ?: 0) < 300000) {
-                        if (!send(LiveProtocol.media("audio", "audio/pcm;rate=16000", Base64.encodeToString(buffer, 0, n, Base64.NO_WRAP))))
-                            throw IllegalStateException("socket")
+                        send(LiveProtocol.media("audio", "audio/pcm;rate=16000", Base64.encodeToString(buffer, 0, n, Base64.NO_WRAP)))
                     }
                 }
             } catch (e: CancellationException) { throw e }
@@ -368,11 +459,20 @@ class GeminiLiveService : Service() {
             override fun onStop() { scope.launch { if (running) finish("Ekran paylaşımı sonlandı.") } }
             override fun onCapturedContentResize(width: Int, height: Int) {
                 if (Build.VERSION.SDK_INT >= 34 && width > 0 && height > 0) scope.launch {
-                    if (running) resizeProjection(width, height)
+                    if (running) {
+                        val metrics = android.util.DisplayMetrics()
+                        @Suppress("DEPRECATION")
+                        (getSystemService(WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.getRealMetrics(metrics)
+                        fullFrame = kotlin.math.abs(width.toFloat() / height - metrics.widthPixels.toFloat() / metrics.heightPixels) < 0.04f
+                        frameAt = 0L
+                        resizeProjection(width, height)
+                    }
                 }
             }
         }, handler)
-        val dm = resources.displayMetrics
+        val dm = android.util.DisplayMetrics()
+        @Suppress("DEPRECATION")
+        (getSystemService(WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.getRealMetrics(dm)
         val scale = minOf(1f, 900f / maxOf(dm.widthPixels, dm.heightPixels))
         val w = (dm.widthPixels * scale).toInt().coerceAtLeast(1)
         val h = (dm.heightPixels * scale).toInt().coerceAtLeast(1)
@@ -425,11 +525,13 @@ class GeminiLiveService : Service() {
     private fun finish(status: String) {
         if (running) log(status + "; araç=" + toolCount + "; kare=" + frameCount)
         running = false; ready = false; projectionActive = false
+        overlay?.close(); overlay = null
         mutableState.value = mutableState.value.copy(active = false, connected = false, sharing = false, control = false, mic = false, status = status)
         stopSelf()
     }
     override fun onDestroy() {
         running = false; ready = false; projectionActive = false
+        overlay?.close(); overlay = null; apiKey = ""; resumeHandle = null
         if (instance === this) instance = null
         scope.cancel()
         socket?.close(1000, "Session ended"); socket = null
@@ -444,3 +546,4 @@ class GeminiLiveService : Service() {
         super.onDestroy()
     }
 }
+
