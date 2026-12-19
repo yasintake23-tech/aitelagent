@@ -11,10 +11,23 @@ internal class LivePreferences(context: Context) {
         get() = prefs.getBoolean("wake", false)
         set(value) { prefs.edit().putBoolean("wake", value).apply() }
     companion object {
+        private fun normalized(value: String): String =
+            java.text.Normalizer.normalize(value.lowercase(java.util.Locale.ROOT), java.text.Normalizer.Form.NFD)
+                .replace(Regex("\\p{M}+"), "").replace('ı', 'i')
         fun command(text: String, name: String): String? {
-            val prefix = Regex("^\\s*" + Regex.escape(name) + "(?=\\s|[,.:!?]|$)[\\s,.:!?]*", RegexOption.IGNORE_CASE)
-            val match = prefix.find(text) ?: return null
-            return text.substring(match.range.last + 1).trim()
+            val words = Regex("[\\p{L}\\p{N}]+").findAll(text).toList()
+            val expected = normalized(name).replace(Regex("[^\\p{L}\\p{N}]"), "")
+            if (expected.isBlank()) return null
+            val count = Regex("[\\p{L}\\p{N}]+").findAll(name).count()
+            for (n in 1..minOf(words.size, count + 1)) {
+                val candidate = normalized(words.take(n).joinToString("") { it.value })
+                val exact = candidate == expected
+                val close = expected.length >= 5 && candidate.length == expected.length &&
+                    candidate.zip(expected).count { (a, b) -> a != b } == 1
+                if (exact || close) return text.substring(words[n - 1].range.last + 1)
+                    .trimStart { it.isWhitespace() || it in ",.:!?-" }.trim()
+            }
+            return null
         }
     }
 }

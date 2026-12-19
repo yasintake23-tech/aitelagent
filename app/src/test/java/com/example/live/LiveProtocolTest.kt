@@ -63,6 +63,17 @@ class LiveProtocolTest {
         assertFalse(LiveUpdater.newer(100101L, 100100L))
         assertTrue(LiveUpdater.newer(100100L, 100101L))
     }
+    @Test fun wakeNameRecognitionAndWhatsAppSendLabels() {
+        assertEquals("dur", LivePreferences.command("JARVİS, dur", "Jarvis"))
+        assertEquals("kaydır", LivePreferences.command("Jar vis kaydır", "Jarvis"))
+        assertEquals("devam et", LivePreferences.command("Carvis devam et", "Jarvis"))
+        assertEquals("", LivePreferences.command("Jarvis!", "Jarvis"))
+        assertNull(LivePreferences.command("bugün hava nasıl", "Jarvis"))
+        assertNull(LivePreferences.command("şimdi Jarvis aç", "Jarvis"))
+        assertNotNull(LiveActionPolicy.approvalKind("com.whatsapp", "Send message"))
+        assertNotNull(LiveActionPolicy.approvalKind("com.whatsapp.w4b", "Mesaj gönder"))
+        assertNull(LiveActionPolicy.approvalKind("com.whatsapp", "Mesajı sil"))
+    }
     @Test fun scopedApprovals() {
         assertNotNull(LiveActionPolicy.approvalKind("com.sec.android.gallery3d", "Sil"))
         assertNotNull(LiveActionPolicy.approvalKind("com.android.vending", "Yükle"))

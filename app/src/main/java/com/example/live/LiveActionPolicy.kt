@@ -5,6 +5,8 @@ import java.util.Locale
 /** Only these exact, visible local actions are eligible for a single-use user approval. */
 internal object LiveActionPolicy {
     const val PLAY_STORE = "com.android.vending"
+    private val whatsApp = setOf("com.whatsapp", "com.whatsapp.w4b")
+    fun isWhatsApp(pkg: String) = pkg in whatsApp
     private val galleries = setOf("com.sec.android.gallery3d", "com.google.android.apps.photos", "com.android.gallery3d", "com.miui.gallery")
     private fun norm(value: String) = value.trim().lowercase(Locale.ROOT).replace("\u0307", "").replace('ı', 'i')
     private val delete = setOf("sil", "delete", "çöp kutusuna taşı", "move to trash", "move to bin", "çöp kutusuna gönder", "kalıcı olarak sil", "delete permanently")
@@ -12,7 +14,7 @@ internal object LiveActionPolicy {
     fun isGallery(pkg: String) = pkg in galleries
     fun approvalKind(pkg: String, label: String): String? = when {
         isGallery(pkg) && (delete.any { norm(it) == norm(label) } || Regex("""^(?:[0-9]+ (?:öğeyi|fotoğrafi|items?) sil|sil \([0-9]+\))$""").matches(norm(label))) -> "Fotoğraf silme"
-        pkg in setOf("com.whatsapp", "com.whatsapp.w4b") && norm(label) in setOf("gönder", "send") -> "WhatsApp mesaj gönderme"
+        isWhatsApp(pkg) && norm(label) in setOf("gönder", "send", "mesaj gönder", "send message", "mesaji gönder", "send_message") -> "WhatsApp mesaj gönderme"
         pkg == PLAY_STORE && install.any { norm(it) == norm(label) } -> "Play Store uygulama yükleme/güncelleme"
         else -> null
     }

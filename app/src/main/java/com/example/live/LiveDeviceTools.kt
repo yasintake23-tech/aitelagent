@@ -36,6 +36,9 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
     private fun screenMatches(a: ScreenSnapshot, b: ScreenSnapshot) =
         a.packageName == b.packageName && a.activityName == b.activityName && a.texts == b.texts &&
             a.clickableNodes == b.clickableNodes && a.editableNodes == b.editableNodes
+    private fun approvalKind(pkg: String, node: ScreenNodeData): String? =
+        LiveActionPolicy.approvalKind(pkg, node.text) ?: LiveActionPolicy.approvalKind(pkg, node.contentDescription) ?:
+        (if (LiveActionPolicy.isWhatsApp(pkg) && node.isClickable) LiveActionPolicy.approvalKind(pkg, node.viewId) else null)
     private fun requestApproval(node: ScreenNodeData, screen: ScreenSnapshot, kind: String): JSONObject {
         val details = screen.texts.filter { it.isNotBlank() }.take(8).joinToString(" • ").take(220)
         val draft = if (screen.packageName in setOf("com.whatsapp", "com.whatsapp.w4b")) screen.editableNodes.map { it.text }.filter { it.isNotBlank() }.joinToString(" ").take(250) else ""
@@ -52,7 +55,7 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
         val svc = AiDeviceAccessibilityService.instance ?: return@withContext blocked("Erişilebilirlik kapalı.")
         val now = svc.inspectCurrentScreen()
         if (sensitive(now) || !screenMatches(action.screen, now) ||
-            (LiveActionPolicy.approvalKind(now.packageName, action.node.text) ?: LiveActionPolicy.approvalKind(now.packageName, action.node.contentDescription)) == null)
+            approvalKind(now.packageName, action.node) == null)
             return@withContext blocked("Ekran değişti; işlem yapılmadı. Yeni onay iste.")
         val native = findLiveNode(svc.rootInActiveWindow, action.node)
             ?: return@withContext blocked("Onaylanan hedef artık görünmüyor.")
@@ -62,9 +65,17 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
         if (!enabled() || clickTarget == null || !clickTarget.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             return@withContext blocked("Onaylanan düğmeye basılamadı.")
         lastGestureAt = SystemClock.elapsedRealtime()
-        svc.awaitScreenSettled(1600, 300)
-        return@withContext json("ok" to true, "dispatched" to true, "screen" to summary(svc.inspectCurrentScreen()),
-            "status" to "Yalnızca onaylanan düğme çalıştırıldı. Yeni silme/yükleme onayı ayrı istenir.")
+        delay(350)
+        svc.awaitScreenSettled(2000, 300)
+        val after = svc.inspectCurrentScreen()
+        val isMessage = LiveActionPolicy.isWhatsApp(now.packageName)
+        val draft = now.editableNodes.map { it.text }.filter { it.isNotBlank() }
+        val verified = if (isMessage) draft.isNotEmpty() && after.packageName == now.packageName &&
+            after.editableNodes.isNotEmpty() && after.editableNodes.none { it.text in draft }
+            else fingerprint(after) != fingerprint(now)
+        return@withContext json("ok" to verified, "dispatched" to true, "screen" to summary(after),
+            "status" to if (verified) "Onaylanan eylemin sonucu ekranda görüldü." else
+                "Android onaylı eylemi kabul etti, sonuç henüz doğrulanamadı. Tekrar gönderme/silme/yükleme yapma; ekranı incele.")
     }
     fun resetTask() { pending = null; observation = null; observationId = ""; steps = 0; failures = 0 }
     private fun fingerprint(s: ScreenSnapshot) = ScreenFingerprintGenerator.generateFingerprint(s).value
@@ -198,9 +209,9 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
                     return@withContext blocked("Yüzen panel burada; kullanıcı paneli taşıyabilir.")
                 if (name == "tap_at") {
                     val candidate = nodes(before).filter { it.bounds.contains(start.first.toInt(), start.second.toInt()) }
-                        .firstOrNull { LiveActionPolicy.approvalKind(before.packageName, label(it)) != null }
+                        .firstOrNull { approvalKind(before.packageName, it) != null }
                     if (candidate != null) return@withContext requestApproval(candidate, before,
-                        LiveActionPolicy.approvalKind(before.packageName, label(candidate))!!)
+                        approvalKind(before.packageName, candidate)!!)
                 }
                 val target = if (name != "swipe_at") args.optString("target") else "Kaydırma"
                 if (!safeTarget(if (name != "swipe_at") "CLICK_COORD" else "SWIPE", target, null, before))
@@ -208,7 +219,7 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
                 if (name == "tap_at" || name == "long_press_at") {
                     val hits = (before.clickableNodes + before.editableNodes).filter { it.bounds.contains(start.first.toInt(), start.second.toInt()) }
                     if (hits.any { label(it).isNotBlank() && (!safeTarget("CLICK_COORD", label(it), it, before) ||
-                        LiveActionPolicy.approvalKind(before.packageName, label(it)) != null) } ||
+                        approvalKind(before.packageName, it) != null) } ||
                         (before.packageName == LiveActionPolicy.PLAY_STORE && hits.none { it.isClickable && label(it).isNotBlank() }))
 
                         return@withContext blocked("Koordinatta hassas veya doğrulanamayan hedef var; etiketli düğme için click_node kullan. Onay gerekirse uygulama sorar.")
@@ -226,7 +237,7 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
                 val node = nodes(before).firstOrNull { it == observed }
                     ?: return@withContext blocked("Hedef değişti. read_screen çağır.")
                 val label = label(node)
-                val kind = LiveActionPolicy.approvalKind(before.packageName, node.text) ?: LiveActionPolicy.approvalKind(before.packageName, node.contentDescription)
+                val kind = approvalKind(before.packageName, node)
                 if (kind != null && name == "click_node") {
                     
                     return@withContext requestApproval(node, before, kind)
@@ -250,7 +261,8 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
                     if (parent != null && parent.isClickable && !parent.isPassword &&
                         safeTarget("CLICK_NODE", parent.text?.toString()?.takeIf { it.isNotBlank() } ?: parent.contentDescription?.toString()?.takeIf { it.isNotBlank() } ?: label, null, before) &&
                         LiveActionPolicy.approvalKind(before.packageName, parent.text?.toString().orEmpty()) == null &&
-                        LiveActionPolicy.approvalKind(before.packageName, parent.contentDescription?.toString().orEmpty()) == null)
+                        LiveActionPolicy.approvalKind(before.packageName, parent.contentDescription?.toString().orEmpty()) == null &&
+                        (!LiveActionPolicy.isWhatsApp(before.packageName) || LiveActionPolicy.approvalKind(before.packageName, parent.viewIdResourceName?.substringAfterLast("/").orEmpty()) == null))
                         parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                     else native.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 }

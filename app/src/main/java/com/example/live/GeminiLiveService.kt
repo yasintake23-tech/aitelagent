@@ -96,6 +96,26 @@ class GeminiLiveService : Service() {
     @Volatile private var wakeMode = false
     private var voiceBuffer = ""
     private var wakeArmedUntil = 0L
+    private var lastVoiceAt = 0L
+    private var speechUntil = 0L
+    private fun speaking() = !speakerMuted && SystemClock.elapsedRealtime() < speechUntil
+    private suspend fun awaitSpeechAndInput() {
+        withTimeoutOrNull(45000) {
+            while (speaking() || (voiceBuffer.isNotBlank() && SystemClock.elapsedRealtime() - lastVoiceAt < 3500) ||
+                SystemClock.elapsedRealtime() < wakeArmedUntil) delay(80)
+        }
+    }
+    private fun stopWords(text: String) = text.trim().trimEnd('.', '!', '?').lowercase(java.util.Locale("tr")) in
+        setOf("dur", "durdur", "iptal", "görevi iptal et", "görevi durdur")
+    private fun consumeVoice(): Boolean {
+        val command = voiceBuffer.trim()
+        voiceBuffer = ""
+        if (command.isBlank()) return false
+        if (stopWords(command)) { stopTask("Sesli komutla görev iptal edildi."); return true }
+        acceptCommand(command)
+        log("Sesli kullanıcı komutu görev akışına alındı")
+        return false
+    }
     private var taskTimer: Job? = null
     private fun renderPlan() {
         mutableState.value = mutableState.value.copy(taskStep = if (taskActive) plan.steps.getOrNull(plan.index).orEmpty() else "",
@@ -109,9 +129,10 @@ class GeminiLiveService : Service() {
     }
     private fun acceptCommand(command: String) {
         if (taskActive && !taskFinished) {
-            toolJob?.cancel(); continuationJob?.cancel(); taskEpoch++
+            continuationJob?.cancel(); taskEpoch++
             userCommand = (userCommand + "\nKullanıcı ek talimatı: " + command).takeLast(5000)
             plan.revise(command, SystemClock.elapsedRealtime())
+            log("Görev ek kullanıcı talimatıyla güncellendi")
         } else {
             beginUserTurn(command)
             plan.start(command, SystemClock.elapsedRealtime())
@@ -200,6 +221,7 @@ class GeminiLiveService : Service() {
             taskTimer = scope.launch {
                 while (isActive) {
                     delay(1000)
+                    if (!speaking() && mutableState.value.phase == "Konuşuyor") mutableState.value = mutableState.value.copy(phase = if (taskActive) "Analiz" else "Dinliyor")
                     if (taskActive && plan.expired(SystemClock.elapsedRealtime())) {
                         stopTask("Görev süresi doldu")
                         send(LiveProtocol.text("Kullanıcının görev süresi doldu. Başka cihaz eylemi yapma; sonucu özetle."))
@@ -225,7 +247,7 @@ class GeminiLiveService : Service() {
             watchdog = scope.launch {
                 while (isActive) {
                     delay(5000)
-                    if (ready && taskActive && !taskFinished && mutableState.value.approval.isBlank() && !approvalResolving && toolJob?.isActive != true &&
+                    if (ready && taskActive && !taskFinished && !speaking() && voiceBuffer.isBlank() && mutableState.value.approval.isBlank() && !approvalResolving && toolJob?.isActive != true &&
                         SystemClock.elapsedRealtime() - lastResponseAt > 35000) reconnect("Görev yanıtı zaman aşımı")
                 }
             }
@@ -305,7 +327,7 @@ class GeminiLiveService : Service() {
     }
     private fun showApproval(text: String) {
         continuationJob?.cancel()
-        approvalVoice = ""; approvalArmed = false
+        approvalVoice = ""; approvalArmed = true; approvalArmAt = SystemClock.elapsedRealtime()
         mutableState.value = mutableState.value.copy(approval = text, phase = "Onay bekliyor", status = "İşlemi onaylıyor musunuz?")
         approvalTimer?.cancel()
         approvalTimer = scope.launch {
@@ -318,15 +340,18 @@ class GeminiLiveService : Service() {
     }
     private fun resolveApproval(approved: Boolean) {
         if (!running || !ready || approvalResolving || mutableState.value.approval.isBlank()) return
+        drainPlayback()
+        val approvalEpoch = taskEpoch
         approvalResolving = true; approvalTimer?.cancel(); continuationJob?.cancel()
         approvalVoice = ""; approvalArmed = false
         mutableState.value = mutableState.value.copy(phase = "Uyguluyor", status = "Kullanıcı kararı işleniyor")
         scope.launch {
             try {
                 val result = toolLock.withLock { tools.resolveApproval(approved) }
-                if (!running) return@launch
-                mutableState.value = mutableState.value.copy(approval = "", phase = "Düşünüyor")
+                if (!running || taskEpoch != approvalEpoch) return@launch
+                mutableState.value = mutableState.value.copy(approval = "", phase = "Düşünüyor", status = if (result.optBoolean("ok")) "Onaylanan işlem doğrulandı" else "Onay sonucu yeniden inceleniyor")
                 log("Yerel onay kararı; izin=$approved; dispatched=${result.optBoolean("dispatched")}")
+                if (approved) plan.result(result.optBoolean("ok"))
                 taskFinished = !approved; taskActive = approved; lastResponseAt = SystemClock.elapsedRealtime()
                 newTurn = !approved
                 recentActions.addLast("Yerel kullanıcı onayı: approved=$approved; dispatched=${result.optBoolean("dispatched")}")
@@ -345,16 +370,16 @@ class GeminiLiveService : Service() {
         val value = prompt.trim().take(4000)
         if (mutableState.value.approval.isNotBlank()) {
             LiveActionPolicy.decision(value)?.let { resolveApproval(it); return }
-            if (value.lowercase() !in setOf("dur", "durdur")) {
-                mutableState.value = mutableState.value.copy(status = "Onaylıyorum veya reddediyorum yazın.")
-                return
-            }
+            clearApproval()
+            log("Bekleyen onay yeni kullanıcı talimatıyla iptal edildi")
         }
         if (value.lowercase() in setOf("dur", "durdur", "iptal", "görevi iptal et", "görevi durdur")) { stopTask("Görev iptal edildi"); return }
+        drainPlayback()
+        voiceBuffer = ""
         acceptCommand(value)
         mutableState.value = mutableState.value.copy(userText = value, assistantText = "", phase = "Düşünüyor", status = if (taskActive) "Görev başlatılıyor…" else "Gemini düşünüyor…")
         newTurn = false
-        if (!send(LiveProtocol.text(value))) finish("Mesaj gönderilemedi.")
+        if (!send(LiveProtocol.text(value))) reconnect("Kullanıcı komutu gönderilemedi")
     }
     private fun toggleMic() {
         if (!running) return
@@ -372,6 +397,7 @@ class GeminiLiveService : Service() {
         mutableState.value = mutableState.value.copy(speaker = !speakerMuted)
     }
     private fun drainPlayback() {
+        speechUntil = 0L
         while (audioQueue.tryReceive().isSuccess) { }
         runCatching { playback?.pause(); playback?.flush(); playback?.play() }
     }
@@ -391,6 +417,7 @@ class GeminiLiveService : Service() {
                 resumePending = false
                 continuationJob = scope.launch {
                     delay(1200)
+                    awaitSpeechAndInput()
                     if (running && ready && taskActive && !taskFinished) send(LiveProtocol.text(continuationText()))
                 }
             }
@@ -424,22 +451,31 @@ class GeminiLiveService : Service() {
             if (content.optBoolean("interrupted")) {
                 drainPlayback()
                 if (mutableState.value.approval.isBlank() && !approvalResolving) {
-                    newTurn = true
-                    // Audio interruptions alone do not cancel a running device task.
-                    if (!taskActive) voiceBuffer = ""
+                    // Do not reset partial user speech on an interruption event.
+                    if (voiceBuffer.isBlank()) newTurn = true
                 }
             }
-            val input = content.optJSONObject("inputTranscription")?.optString("text").orEmpty()
-            if (!wakeMode && input.isNotBlank() && mutableState.value.approval.isNotBlank()) {
-                if (approvalArmed && !approvalResolving && SystemClock.elapsedRealtime() >= approvalArmAt) approvalVoice = (approvalVoice + input).takeLast(200)
-                if (approvalVoice.trim().trimEnd('.', '!', '?').lowercase(java.util.Locale("tr")) in setOf("dur", "durdur", "oturumu durdur")) { finish("Sesli komutla durduruldu."); return }
-            } else if (!wakeMode && input.isNotBlank() && !approvalResolving) {
-                if (newTurn) { voiceBuffer = ""; newTurn = false }
-                voiceBuffer = (voiceBuffer + input).takeLast(3000)
-                mutableState.value = mutableState.value.copy(userText = voiceBuffer, phase = "Dinliyor")
-                val spoken = voiceBuffer.trim().trimEnd('.', '!', '?').lowercase(java.util.Locale("tr"))
-                if (content.optJSONObject("inputTranscription")?.optBoolean("finished") == true && spoken in setOf("dur", "durdur", "iptal", "görevi iptal et", "görevi durdur")) { stopTask("Sesli komutla görev iptal edildi."); voiceBuffer = ""; return }
-
+            val transcription = content.optJSONObject("inputTranscription")
+            val input = transcription?.optString("text").orEmpty()
+            if (!wakeMode && !muted && input.isNotBlank() && !approvalResolving) {
+                lastVoiceAt = SystemClock.elapsedRealtime()
+                if (mutableState.value.approval.isNotBlank()) {
+                    if (approvalArmed && !speaking() && SystemClock.elapsedRealtime() >= approvalArmAt) approvalVoice = (approvalVoice + input).takeLast(200)
+                } else {
+                    if (newTurn) { voiceBuffer = ""; newTurn = false }
+                    voiceBuffer = (voiceBuffer + input).takeLast(3000)
+                    mutableState.value = mutableState.value.copy(userText = voiceBuffer, phase = "Dinliyor", status = "Kullanıcı konuşuyor…")
+                }
+            }
+            if (!wakeMode && !muted && transcription?.optBoolean("finished") == true) {
+                if (mutableState.value.approval.isNotBlank()) {
+                    val decision = LiveActionPolicy.decision(approvalVoice)
+                    val spoken = approvalVoice.trim()
+                    approvalVoice = ""
+                    if (decision != null) { drainPlayback(); resolveApproval(decision); return }
+                    if (stopWords(spoken)) { stopTask("Sesli komutla görev iptal edildi."); return }
+                    if (spoken.isNotBlank() && isDeviceTask(spoken)) { sendPrompt(spoken); return }
+                } else if (consumeVoice()) return
             }
             val output = content.optJSONObject("outputTranscription")?.optString("text").orEmpty()
             if (output.isNotBlank()) mutableState.value = mutableState.value.copy(
@@ -449,17 +485,14 @@ class GeminiLiveService : Service() {
                 val inline = parts.optJSONObject(i)?.optJSONObject("inlineData") ?: continue
                 if (inline.optString("mimeType").startsWith("audio/")) {
                     val bytes = runCatching { Base64.decode(inline.optString("data"), Base64.DEFAULT) }.getOrNull()
-                    if (bytes != null && !speakerMuted) { mutableState.value = mutableState.value.copy(phase = "Konuşuyor"); audioQueue.trySend(bytes) }
+                    if (bytes != null && !speakerMuted && SystemClock.elapsedRealtime() >= wakeArmedUntil && audioQueue.trySend(bytes).isSuccess) {
+                        speechUntil = maxOf(speechUntil, SystemClock.elapsedRealtime() + 180L) + (bytes.size * 1000L / 48000L).coerceAtLeast(1)
+                        mutableState.value = mutableState.value.copy(phase = "Konuşuyor")
+                    }
                 }
             }
             if (content.optBoolean("turnComplete")) {
-                if (voiceBuffer.isNotBlank() && mutableState.value.approval.isBlank()) {
-                    val command = voiceBuffer.trim(); voiceBuffer = ""
-                    if (command.trimEnd('.', '!', '?').lowercase(java.util.Locale("tr")) in setOf("dur", "durdur", "iptal", "görevi iptal et", "görevi durdur")) {
-                        stopTask("Sesli komutla görev iptal edildi."); return
-                    }
-                    acceptCommand(command)
-                }
+                if (voiceBuffer.isNotBlank() && mutableState.value.approval.isBlank() && consumeVoice()) return
                 newTurn = true
                 if (mutableState.value.approval.isNotBlank() || approvalResolving) {
                     if (!approvalResolving) {
@@ -471,11 +504,13 @@ class GeminiLiveService : Service() {
                 } else if (taskActive && !taskFinished && (plan.deadline > 0 || continuations < 240) && taskCalls < 3600 && mutableState.value.control) {
                     val epoch = taskEpoch
                     continuations++
-                    mutableState.value = mutableState.value.copy(phase = "Düşünüyor", status = "Görev sürüyor • ${plan.index}/${plan.steps.size}")
+                    if (!speaking() && SystemClock.elapsedRealtime() >= wakeArmedUntil) mutableState.value = mutableState.value.copy(phase = "Düşünüyor", status = "Görev sürüyor • ${plan.index}/${plan.steps.size}")
                     continuationJob?.cancel()
                     continuationJob = scope.launch {
-                        delay(if (plan.deadline > 0 && plan.index >= plan.steps.size) 3000 else 250)
+                        awaitSpeechAndInput()
+                        delay(if (plan.deadline > 0 && plan.index >= plan.steps.size) 3000 else 350)
                         if (running && ready && taskEpoch == epoch && taskActive && !taskFinished) {
+                            mutableState.value = mutableState.value.copy(phase = "Düşünüyor", status = "Görev sürüyor")
                             send(LiveProtocol.text(continuationText()))
                         }
                     }
@@ -485,30 +520,29 @@ class GeminiLiveService : Service() {
                     taskActive = false
                     if (hitLimit) { taskFinished = true; renderPlan() }
                     newTurn = true
-                    mutableState.value = mutableState.value.copy(phase = "Dinliyor", status = if (hitLimit) "Görev sınırına ulaştı • yeni komut bekleniyor" else if (taskFinished) "Görev sonlandı • Dinliyor" else "Canlı • Dinliyor")
+                    mutableState.value = mutableState.value.copy(phase = if (speaking()) "Konuşuyor" else "Dinliyor", status = if (hitLimit) "Görev sınırına ulaştı • yeni komut bekleniyor" else if (taskFinished) "Görev sonlandı • Dinliyor" else "Canlı • Dinliyor")
                 }
             }
         }
         val calls = message.optJSONObject("toolCall")?.optJSONArray("functionCalls") ?: return
-        if (voiceBuffer.isNotBlank() && mutableState.value.approval.isBlank()) {
-                    val command = voiceBuffer.trim(); voiceBuffer = ""
-                    if (command.trimEnd('.', '!', '?').lowercase(java.util.Locale("tr")) in setOf("dur", "durdur", "iptal", "görevi iptal et", "görevi durdur")) {
-                        stopTask("Sesli komutla görev iptal edildi."); return
-                    }
-                    acceptCommand(command)
-                }
         val requestEpoch = taskEpoch
+        val requestSocket = socket
         toolJob = scope.launch {
             toolLock.withLock {
                 val responses = JSONArray()
                 for (i in 0 until calls.length()) {
                     val call = calls.optJSONObject(i) ?: continue
                     val id = call.optString("id"); val name = call.optString("name")
-                    if (id.isBlank() || id in completedCalls || id in cancelledCalls || !running || taskEpoch != requestEpoch) continue
+                    if (id.isBlank() || id in completedCalls || id in cancelledCalls || !running) continue
+                    if (taskEpoch != requestEpoch || (voiceBuffer.isNotBlank() && SystemClock.elapsedRealtime() - lastVoiceAt < 3500) || SystemClock.elapsedRealtime() < wakeArmedUntil) {
+                        completedCalls.add(id)
+                        responses.put(json("id" to id, "name" to name, "response" to json("ok" to false, "error" to "Yeni kullanıcı komutu öncelikli; eski eylem uygulanmadı.")))
+                        continue
+                    }
                     completedCalls.add(id)
                     toolCount++
                     val toolStart = SystemClock.elapsedRealtime()
-                    mutableState.value = mutableState.value.copy(phase = "Uyguluyor", status = "Cihaz işlemi: $name")
+                    if (!speaking()) mutableState.value = mutableState.value.copy(phase = "Uyguluyor", status = "Cihaz işlemi: $name")
                     val args = call.optJSONObject("args") ?: JSONObject()
                     val result = try {
                         when {
@@ -576,9 +610,9 @@ class GeminiLiveService : Service() {
                     log("Araç #" + toolCount + ": " + name.take(40).filter { it.isLetterOrDigit() || it == '_' } + "; ok=" + result.optBoolean("ok") + "; ms=" + (SystemClock.elapsedRealtime() - toolStart) + if (result.has("error")) "; hata=" + result.optString("error").take(120) else "")
                     if (id !in cancelledCalls && running) responses.put(json("id" to id, "name" to name, "response" to result))
                 }
-                if (responses.length() > 0 && taskEpoch == requestEpoch) {
+                if (responses.length() > 0 && running && socket === requestSocket) {
                     send(LiveProtocol.response(responses))
-                    if (mutableState.value.approval.isBlank()) mutableState.value = mutableState.value.copy(phase = if (taskFinished) "Dinliyor" else "Analiz")
+                    if (taskEpoch == requestEpoch && mutableState.value.approval.isBlank() && !speaking()) mutableState.value = mutableState.value.copy(phase = if (taskFinished) "Dinliyor" else "Analiz")
                 }
             }
         }
@@ -608,12 +642,20 @@ class GeminiLiveService : Service() {
             for (bytes in audioQueue) if (running) runCatching { track.write(LiveAudio.boost(bytes), 0, bytes.size) }
         }
         if (rec == null) {
-            wakeListener = LiveWakeListener(this, { text ->
-                if (!muted && ready && mutableState.value.phase != "Konuşuyor") {
-                    val command = LivePreferences.command(text, preferences.name)
-                    if (!command.isNullOrBlank()) { wakeArmedUntil = 0; sendPrompt(command) }
-                    else if (command != null) { wakeArmedUntil = SystemClock.elapsedRealtime() + 8000; mutableState.value = mutableState.value.copy(status = "Dinliyorum; komut söyle") }
-                    else if (SystemClock.elapsedRealtime() < wakeArmedUntil) { wakeArmedUntil = 0; sendPrompt(text) }
+            wakeListener = LiveWakeListener(this, { alternatives ->
+                if (!muted && ready) {
+                    val named = alternatives.mapNotNull { LivePreferences.command(it, preferences.name) }
+                    val command = named.firstOrNull { it.isNotBlank() }
+                    if (command != null) { wakeArmedUntil = 0; sendPrompt(command) }
+                    else if (named.isNotEmpty()) {
+                        drainPlayback()
+                        wakeArmedUntil = SystemClock.elapsedRealtime() + 8000
+                        mutableState.value = mutableState.value.copy(phase = "Dinliyor", status = "Dinliyorum; komut söyle")
+                    } else if (SystemClock.elapsedRealtime() < wakeArmedUntil) {
+                        wakeArmedUntil = 0; alternatives.firstOrNull()?.let { sendPrompt(it) }
+                    } else if (mutableState.value.approval.isNotBlank() && !speaking()) {
+                        alternatives.firstOrNull()?.let { LiveActionPolicy.decision(it) }?.let { resolveApproval(it) }
+                    }
                 }
             }, { mutableState.value = mutableState.value.copy(status = "Cihaz içi ses tanıma yok; yazılı komut kullan") })
             if (wakeListener?.start() != true) mutableState.value = mutableState.value.copy(status = "Cihaz içi ses tanıma yok; yazılı komut kullan")
