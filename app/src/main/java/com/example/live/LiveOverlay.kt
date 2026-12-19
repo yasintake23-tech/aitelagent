@@ -49,6 +49,7 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         addView(yes, LinearLayout.LayoutParams(0, dp(44), 1f))
         addView(no, LinearLayout.LayoutParams(0, dp(44), 1f))
     }
+    private val listen = label("Beni dinle", 11f).apply { setTextColor(0xFFB7D8FF.toInt()); background = bg(0x335F9FFD, 14) }
     private val stop = label("Durdur", 11f).apply { setTextColor(0xFFFFADAE.toInt()) }
     private val params = WindowManager.LayoutParams(
         dp(112), WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
@@ -68,18 +69,25 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         })
         panel.addView(approvalText, LinearLayout.LayoutParams(-1, -2))
         panel.addView(approvalRow, LinearLayout.LayoutParams(-1, -2))
+        panel.addView(listen, LinearLayout.LayoutParams(-1, dp(36)))
         panel.addView(stop, LinearLayout.LayoutParams(-1, dp(36)))
         yes.setOnClickListener { GeminiLiveService.confirmAction(true) }
         no.setOnClickListener { GeminiLiveService.confirmAction(false) }
         mic.setOnClickListener { bounce(mic); GeminiLiveService.toggleMicrophone() }
         sound.setOnClickListener { bounce(sound); GeminiLiveService.toggleSpeaker() }
+        listen.setOnClickListener { bounce(listen); GeminiLiveService.listenNow() }
         stop.setOnClickListener { GeminiLiveService.stopLive() }
         var x = 0f; var y = 0f; var initialX = 0; var initialY = 0
-        orb.contentDescription = "Lumina, taşımak için sürükle"
+        var dragged = false
+        val slop = android.view.ViewConfiguration.get(service).scaledTouchSlop
+        orb.contentDescription = "Dinlemek için dokun, taşımak için sürükle"
+        orb.setOnClickListener { bounce(orb); GeminiLiveService.listenNow() }
         orb.setOnTouchListener { _, event ->
             when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { x = event.rawX; y = event.rawY; initialX = params.x; initialY = params.y; true }
+                MotionEvent.ACTION_DOWN -> { x = event.rawX; y = event.rawY; initialX = params.x; initialY = params.y; dragged = false; true }
                 MotionEvent.ACTION_MOVE -> {
+                    if (!dragged && (kotlin.math.abs(event.rawX - x) > slop || kotlin.math.abs(event.rawY - y) > slop)) dragged = true
+                    if (!dragged) return@setOnTouchListener true
                     val dm = android.util.DisplayMetrics()
                     @Suppress("DEPRECATION")
                     wm.defaultDisplay.getRealMetrics(dm)
@@ -87,7 +95,8 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
                     params.y = (initialY + event.rawY - y).toInt().coerceIn(0, (dm.heightPixels - panel.height).coerceAtLeast(0))
                     runCatching { wm.updateViewLayout(panel, params) }; panel.post { measureBounds() }; true
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> true
+                MotionEvent.ACTION_UP -> { if (!dragged) orb.performClick(); true }
+                MotionEvent.ACTION_CANCEL -> true
                 else -> false
             }
         }
@@ -110,7 +119,8 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         panel.post { measureBounds() }
     }
     fun update(state: LiveUiState) {
-        status.text = if (state.status.contains("seni dinliyor •")) "Seni dinliyorum" else if (state.approval.isNotBlank()) "Onaylıyor musunuz?" else state.phase
+        listen.text = if (state.userFocus) "Dinliyorum…" else "Beni dinle"
+        status.text = if (state.userFocus || state.status.contains("seni dinliyor •")) "Seni dinliyorum" else if (state.approval.isNotBlank()) "Onaylıyor musunuz?" else state.phase
         approvalText.text = state.approval
         val desiredWidth = dp(if (state.approval.isNotBlank()) 230 else 112)
         if (params.width != desiredWidth) { params.width = desiredWidth; if (shown) runCatching { wm.updateViewLayout(panel, params) } }

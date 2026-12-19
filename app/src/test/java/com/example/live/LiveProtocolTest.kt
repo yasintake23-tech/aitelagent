@@ -96,6 +96,15 @@ class LiveProtocolTest {
         assertEquals("Ekran okundu", plan.lastObservation)
         assertEquals(1, plan.index)
     }
+    @Test fun completedTurnsDoNotKeepDrivingTheDevice() {
+        val policy = LiveTurnPolicy
+        assertEquals(LiveTurnPolicy.Next.COMPLETE, policy.afterTurn(1, 1, true, false, "Ana ekrana döndüm, ne yapayım?"))
+        assertEquals(LiveTurnPolicy.Next.WAIT_FOR_USER, policy.afterTurn(0, 1, true, false, "Başka ne yapayım?"))
+        assertEquals(LiveTurnPolicy.Next.CONTINUE, policy.afterTurn(5, 5, true, true, "Devam ediyorum"))
+        assertEquals(LiveTurnPolicy.Next.CONTINUE, policy.afterTurn(5, 5, true, false, "Bir sonraki adım"))
+        assertEquals(LiveTurnPolicy.Next.CONTINUE, policy.afterTurn(0, 1, false, false, "Ekranı inceliyorum"))
+        assertEquals("home", LiveProtocol.directNavigation("Ana ekrana dönebilir misin?"))
+    }
     @Test fun verifiedSingleStepAndFinalReconciliation() {
         val plan = LiveTaskPlan()
         plan.start("Ana ekrana dön", 0L)
