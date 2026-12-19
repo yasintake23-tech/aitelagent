@@ -27,6 +27,8 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
     private var observation: ScreenSnapshot? = null
     private var observationId = ""
     private var observedAt = 0L
+    private data class Observation(val screen: ScreenSnapshot, val time: Long)
+    private val observations = LinkedHashMap<String, Observation>()
     private var lastGestureAt = 0L
     private var failures = 0
     private var steps = 0
@@ -77,7 +79,7 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
             "status" to if (verified) "Onaylanan eylemin sonucu ekranda görüldü." else
                 "Android onaylı eylemi kabul etti, sonuç henüz doğrulanamadı. Tekrar gönderme/silme/yükleme yapma; ekranı incele.")
     }
-    fun resetTask() { pending = null; observation = null; observationId = ""; steps = 0; failures = 0 }
+    fun resetTask() { pending = null; observation = null; observationId = ""; observations.clear(); steps = 0; failures = 0 }
     private fun fingerprint(s: ScreenSnapshot) = ScreenFingerprintGenerator.generateFingerprint(s).value
     private fun nodes(s: ScreenSnapshot) = s.clickableNodes.filter { it.isClickable || it.isEditable || it.text.isNotBlank() || it.contentDescription.isNotBlank() }.take(80)
     private fun label(n: ScreenNodeData) = n.text.ifBlank { n.contentDescription }.ifBlank { n.viewId }
@@ -86,7 +88,8 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
         val bounds = Rect()
         root.getBoundsInScreen(bounds)
         val id = root.viewIdResourceName?.substringAfterLast("/")?.take(40) ?: ""
-        val sameLabel = (wanted.viewId.isNotBlank() && id == wanted.viewId) ||
+        val sameLabel = (wanted.viewId.isBlank() && wanted.text.isBlank() && wanted.contentDescription.isBlank() && root.className?.toString() == wanted.className && root.isClickable == wanted.isClickable) ||
+            (wanted.viewId.isNotBlank() && id == wanted.viewId) ||
             (wanted.text.isNotBlank() && root.text?.toString()?.trim()?.take(80) == wanted.text) ||
             (wanted.contentDescription.isNotBlank() && root.contentDescription?.toString()?.trim()?.take(80) == wanted.contentDescription)
         if (root.isVisibleToUser && !root.isPassword && bounds == wanted.bounds && sameLabel &&
@@ -110,7 +113,10 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
         return apps.filter { normalized.isBlank() || it.loadLabel(pm).toString().lowercase(Locale("tr", "TR")).contains(normalized) ||
             it.activityInfo.packageName.contains(query.trim(), true) }
     }
-    private fun blocked(message: String) = json("ok" to false, "error" to message)
+    private fun blocked(message: String): JSONObject {
+        com.example.data.security.AgentLogStore.record(context, "WARN", "GeminiLive", "Action blocked: $message")
+        return json("ok" to false, "error" to message)
+    }
     private fun sensitive(s: ScreenSnapshot): Boolean {
         if (s.packageName == context.packageName) return false
         val pkg = s.packageName.lowercase(Locale.ROOT)
@@ -134,6 +140,8 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
         observation = s
         observationId = java.util.UUID.randomUUID().toString()
         observedAt = SystemClock.elapsedRealtime()
+        observations[observationId] = Observation(s, observedAt)
+        while (observations.size > 12) observations.remove(observations.keys.first())
         return json("ok" to true, "screen_id" to observationId, "package" to s.packageName,
             "visual_available" to (SystemClock.elapsedRealtime() - frameAt() < 5000 && frameAt() > lastGestureAt && frameSize() == size),
             "coordinate_space" to "normalized 0..1000 full display; use normalized_bounds centers, NOT pixels",
@@ -155,7 +163,11 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
     private fun safeTarget(action: String, target: String, node: ScreenNodeData?, screen: ScreenSnapshot): Boolean {
         if (target.isNotBlank() && !validTarget(target)) return false
         // Store catalog navigation is not itself a purchase. Actual financial targets remain blocked.
-        val guardedScreen = if (screen.packageName == LiveActionPolicy.PLAY_STORE && !LiveActionPolicy.paymentScreen(screen.texts)) null else screen
+        val actualLabel = node?.let { label(it).trim().lowercase(Locale.ROOT) }.orEmpty()
+        val searchControl = node != null && (actualLabel in setOf("ara", "arama", "search", "search button", "arama yap") ||
+            (node.isEditable && node.viewId.lowercase(Locale.ROOT).let { it.contains("search") || it.contains("arama") }))
+        // A verified search control is not a financial transaction merely because unrelated chat or catalog text shows a price.
+        val guardedScreen = if ((screen.packageName == LiveActionPolicy.PLAY_STORE || (searchControl && LiveActionPolicy.isWhatsApp(screen.packageName))) && !LiveActionPolicy.paymentScreen(screen.texts) && !sensitive(screen)) null else screen
         return SafetyGuardian.evaluateAction(action, target, node, guardedScreen).allowed
     }
     private fun validTarget(label: String): Boolean {
@@ -176,14 +188,37 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
                 put(json("name" to it.loadLabel(context.packageManager).toString(), "package" to it.activityInfo.packageName))
             }
         })
-        if (steps >= 3600) return@withContext blocked("Görev eylem sınırına ulaştı; finish_task ile sonucu bildir.")
+        val direction = args.optString("direction").trim().lowercase(Locale.ROOT)
+        if (name == "navigate" && direction in setOf("home", "back", "recents", "notifications", "quick_settings")) {
+            LiveFinger.close()
+            val before = svc.inspectCurrentScreen()
+            val accepted = when (direction) {
+                "home" -> svc.pressHome()
+                "back" -> svc.pressBack()
+                "recents" -> svc.pressRecents()
+                "notifications" -> svc.openNotifications()
+                else -> svc.openQuickSettings()
+            }
+            com.example.data.security.AgentLogStore.record(context, if (accepted) "INFO" else "WARN", "GeminiLive", "Global action $direction accepted=$accepted")
+            if (!accepted) return@withContext blocked("Android sistem eylemini kabul etmedi: $direction")
+            lastGestureAt = SystemClock.elapsedRealtime()
+            delay(300)
+            svc.awaitScreenSettled(1200, 200)
+            val after = svc.inspectCurrentScreen()
+            val changed = after.nodeCount > 0 && fingerprint(after) != fingerprint(before)
+            val homePackage = if (direction == "home") context.packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName else null
+            val verified = if (direction == "home") after.nodeCount > 0 && homePackage != null && after.packageName == homePackage else changed
+            return@withContext json("ok" to true, "dispatched" to true, "verified" to verified, "screen_changed" to changed, "screen" to summary(after), "status" to if (verified) "Sistem eylemi doğrulandı." else "Android sistem eylemini kabul etti; sonucu ekrandan kontrol et.")
+        }
         val before = svc.inspectCurrentScreen()
         val leavingScreen = name == "open_app" || (name == "navigate" && args.optString("direction") in setOf("home", "back"))
         if (sensitive(before) && !leavingScreen) return@withContext blocked("Hassas ekran: işlemi kullanıcı yapmalı.")
         val beforeFp = fingerprint(before)
+        val id = args.optString("screen_id")
+        val known = observations[id] ?: if (name == "navigate" && id.isBlank() && direction in setOf("up", "down", "left", "right")) Observation(before, SystemClock.elapsedRealtime()) else null
+        val old = known?.screen
         if (name !in setOf("open_app", "web_research") && !leavingScreen) {
-            val old = observation
-            if (old == null || args.optString("screen_id") != observationId || SystemClock.elapsedRealtime() - observedAt > 15000 ||
+            if (old == null || SystemClock.elapsedRealtime() - (known?.time ?: 0L) > 30000 ||
                 old.packageName != before.packageName || old.activityName != before.activityName)
                 return@withContext blocked("Ekran değişti veya kimlik geçersiz. read_screen çağır.")
             if (before.packageName == context.packageName) return@withContext blocked("Lumina ayarları otomatik değiştirilemez.")
@@ -193,9 +228,10 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
         var expectedPackage: String? = null
         val executed = when (name) {
             "tap_at", "swipe_at", "long_press_at" -> {
-                if (name == "long_press_at" && !LiveActionPolicy.isGallery(before.packageName)) return@withContext blocked("Uzun basma yalnızca galeride seçim için etkin.")
-                if (frameAt() <= lastGestureAt || SystemClock.elapsedRealtime() - frameAt() > 5000 ||
-                    (name != "swipe_at" && observation?.let { fingerprint(it) } != beforeFp))
+                if (frameAt() <= lastGestureAt) withTimeoutOrNull(1200) { while (frameAt() <= lastGestureAt) delay(70) }
+                val sameScreen = old != null && screenMatches(old, before)
+                if (frameAt() <= 0L || (!sameScreen && frameAt() <= lastGestureAt) || SystemClock.elapsedRealtime() - frameAt() > (if (sameScreen) 12000 else 5000) ||
+                    (name != "swipe_at" && old?.let { fingerprint(it) } != beforeFp))
                     return@withContext blocked("Görsel güncel değil. Yeni video karesini ve ekranı oku.")
                 val size = fullDisplaySize(svc)
                 if (frameSize() != size) return@withContext blocked("Video ve dokunma ekranı boyutları eşleşmiyor; read_screen çağır.")
@@ -217,7 +253,10 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
                 if (!safeTarget(if (name != "swipe_at") "CLICK_COORD" else "SWIPE", target, null, before))
                     return@withContext blocked("Bu görsel eylem güvenli değil.")
                 if (name == "tap_at" || name == "long_press_at") {
-                    val hits = (before.clickableNodes + before.editableNodes).filter { it.bounds.contains(start.first.toInt(), start.second.toInt()) }
+                    val tx = start.first.toInt(); val ty = start.second.toInt()
+                    fun targets(snapshot: ScreenSnapshot) = (snapshot.clickableNodes + snapshot.editableNodes).filter { (it.isClickable || it.isEditable) && it.bounds.contains(tx, ty) }.toSet()
+                    if (old != null && targets(old) != targets(before)) return@withContext blocked("Dokunma konumundaki hedef değişti; güncel ekranı oku.")
+                    val hits = (before.clickableNodes + before.editableNodes).filter { (it.isClickable || it.isEditable) && it.bounds.contains(start.first.toInt(), start.second.toInt()) }
                     if (hits.any { label(it).isNotBlank() && (!safeTarget("CLICK_COORD", label(it), it, before) ||
                         approvalKind(before.packageName, it) != null) } ||
                         (before.packageName == LiveActionPolicy.PLAY_STORE && hits.none { it.isClickable && label(it).isNotBlank() }))
@@ -232,9 +271,9 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
             }
             "click_node", "long_press_node" -> {
                 val i = args.optInt("node_id", -1)
-                val observed = observation?.let { nodes(it).getOrNull(i) }
+                val observed = old?.let { nodes(it).getOrNull(i) }
                     ?: return@withContext blocked("Geçersiz düğme. Ekranı yeniden oku.")
-                val node = nodes(before).firstOrNull { it == observed }
+                val node = nodes(before).firstOrNull { it == observed } ?: nodes(before).filter { it.packageName == observed.packageName && it.className == observed.className && it.viewId.isNotBlank() && it.viewId == observed.viewId && it.text == observed.text && it.contentDescription == observed.contentDescription }.singleOrNull()
                     ?: return@withContext blocked("Hedef değişti. read_screen çağır.")
                 val label = label(node)
                 val kind = approvalKind(before.packageName, node)
@@ -248,13 +287,18 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
                 val native = findLiveNode(svc.rootInActiveWindow, node)
                     ?: return@withContext blocked("Düğme artık görünür değil. Yeniden oku.")
                 if (name == "long_press_node") {
-                    if (!LiveActionPolicy.isGallery(before.packageName)) return@withContext blocked("Uzun basma yalnızca galeride seçim için etkin.")
                     if (native.isLongClickable) native.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
                     else if (!node.bounds.isEmpty && !LiveOverlay.blocks(node.bounds.centerX().toFloat(), node.bounds.centerY().toFloat()))
                         gesture(svc, Path().apply { moveTo(node.bounds.centerX().toFloat(), node.bounds.centerY().toFloat()) }, 650L)
                     else false
-                } else if (native.isClickable) native.performAction(AccessibilityNodeInfo.ACTION_CLICK).also { ok ->
-                    if (ok) LiveFinger.show(svc, Path().apply { moveTo(node.bounds.centerX().toFloat(), node.bounds.centerY().toFloat()); lineTo(node.bounds.centerX().toFloat()+.01f, node.bounds.centerY().toFloat()) }, 100)
+                } else if (native.isClickable) {
+                    val ok = native.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    val x = node.bounds.centerX(); val y = node.bounds.centerY()
+                    if (ok) { LiveFinger.show(svc, Path().apply { moveTo(x.toFloat(), y.toFloat()) }, 100); true }
+                    else if (!node.bounds.isEmpty && !LiveOverlay.blocks(x.toFloat(), y.toFloat()) && !passwordAt(svc.rootInActiveWindow, x, y) &&
+                        before.clickableNodes.filter { it.isClickable && it.bounds.contains(x,y) }.none { approvalKind(before.packageName,it) != null || !safeTarget("CLICK_COORD", label(it), it, before) })
+                        gesture(svc, Path().apply { moveTo(x.toFloat(), y.toFloat()) }, 90L)
+                    else false
                 }
                 else {
                     val parent = native.parent
@@ -269,7 +313,7 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
             }
             "type_text", "submit_search" -> {
                 val fieldId = args.optInt("field_id", -1)
-                val selected = observation?.editableNodes?.getOrNull(fieldId)
+                val selected = old?.editableNodes?.getOrNull(fieldId)
                     ?: return@withContext blocked("Geçersiz alan; editable_fields listesini oku.")
                 val field = before.editableNodes.firstOrNull { it == selected }
                     ?: return@withContext blocked("Metin alanı değişti. Ekranı yeniden oku.")
@@ -392,7 +436,10 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
         if (!svc.dispatchGesture(gesture, object : android.accessibilityservice.AccessibilityService.GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) { done.complete(true) }
             override fun onCancelled(gestureDescription: GestureDescription?) { done.complete(false) }
-        }, null)) return false
+        }, null)) {
+            com.example.data.security.AgentLogStore.record(context, "WARN", "GeminiLive", "Gesture rejected by Android before callback")
+            return false
+        }
         val completed = withTimeoutOrNull(duration + 1500) { done.await() } ?: false
         com.example.data.security.AgentLogStore.record(context, if (completed) "INFO" else "WARN", "GeminiLive", "Gesture callback: completed=$completed, duration_ms=$duration")
         if (completed) LiveFinger.show(svc, path, duration)

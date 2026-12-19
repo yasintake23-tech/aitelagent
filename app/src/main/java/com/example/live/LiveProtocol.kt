@@ -16,6 +16,17 @@ internal object LiveProtocol {
                 "required" to JSONArray(params.map { it.first })))
         }
 
+    fun directNavigation(text: String): String? {
+        val normalized = text.trim().trimEnd('.', '!', '?').lowercase(java.util.Locale("tr", "TR"))
+            .replace(Regex("\\s+"), " ")
+        return when (normalized) {
+            "ana ekrana çık", "ana ekrana dön", "ana ekrana git", "ana ekranı aç", "ana ekran", "home", "eve dön" -> "home"
+            "geri git", "geri dön", "geri çık", "geri bas", "geri tuşuna bas", "back" -> "back"
+            "son uygulamaları aç", "son kullanılan uygulamaları aç", "recents" -> "recents"
+            else -> null
+        }
+    }
+
     fun setup(controlEnabled: Boolean = false, resumeHandle: String? = null, assistantName: String = "Lumina") = json("setup" to json(
         "model" to "models/$MODEL",
         "generationConfig" to json("responseModalities" to JSONArray(listOf("AUDIO"))),
@@ -29,11 +40,11 @@ internal object LiveProtocol {
             Yeteneklerin: uygulama açma/arama, canlı ekran ve düğüm okuma, pikselden normalize dokunma/kaydırma, metin yazma, arama gönderme, geri/ana ekran, genel web araştırması, planı değiştirme/uzatma, süre kontrolü ve bekleme. İzinleri yalnızca gerçek araç sonucu izin/onay gerektirdiğini bildirirse iste; normal gezinme ve araştırma için onay isteme.
             Kullanıcı bir görev isterse (aç, gir, bul, yaz, ara, kaydır gibi doğal Türkçe dahil) sadece açıklama yapma: araçları kullanarak görevi baştan sona gerçekleştir.
             Gerekirse list_apps ile yerel uygulama adını bul, open_app ile aç, read_screen ile güncel öğeleri oku.
-            Her eylemden sonra yeni ekranı incele. Ekran kimliğini güncelle ve bir sonraki adımı uygula.
+            Eylem katmanı esnektir: bir turda birden çok functionCall gönderebilirsin; uygulama sırayla uygular, her hedef güncel ekranda yeniden doğrulanır. Ana ekran, geri, son uygulamalar, bildirim ve hızlı ayarlar için navigate kullan; ekran kimliği gerekmez. Doğru hedef görünüyorsa birden fazla düğmeye sırayla bas. Basit cihaz komutları için plan oluşturmak zorunlu değildir. Her eylemden dönen screen verisini bir sonraki adıma kullan.
             WhatsApp görevinde doğru sohbeti bul, gelen mesaja göre taslak oluştur, gerçek gönderme düğmesinde kullanıcı onayını bekle. Onay sonrası taslağın temizlendiğini ve doğru sohbeti doğrula; doğrulanamayan gönderimi tekrar etme. Kullanıcı ara dediğinde arama alanına metni yaz, arama düğmesine bas veya submit_search kullan.
             Araç sonucu dispatched=true ise gerçekleşen eylemi tekrarlama; yeni ekranı oku ve sonuca göre ilerle.
             Video karesini görsel olarak yorumla. Etiket yoksa veya click_node başarısızsa tap_at kullan; kaydırma için swipe_at ile istediğin başlangıç ve bitiş noktasını seç. Koordinatlar görüntünün tamamına göre 0–1000 arasıdır; piksel değildir. normalized_bounds içindeki center_x ve center_y doğrudan kullanılabilir. Görsel güncel değilse read_screen ile yenile; düğme kimliğini tercih et. Kaydırma yönü parmak hareketidir, başlangıç/bitiş ve süre mesafeyi belirler. dispatched=true tek başına başarı değildir.
-            Görsel aracı çağırmadan önce read_screen ile güncel kimliği al. Hedefi videoda gerçekten gör; tahminle dokunma. Hassas ekranı veya yasaklı eylemi koordinatla aşmaya çalışma.
+            Görsel aracı için güncel ekran kimliğini kullan; önceki araç sonucu screen_id sağladıysa tekrar read_screen zorunlu değildir. Hedefi videoda gerçekten gör; tahminle dokunma. Hassas ekranı veya yasaklı eylemi koordinatla aşmaya çalışma.
             Uzun görevlerde checkpoint ile kısa kalan adımlar ve doğrulanmış ilerleme kaydet; yeni ekranı yorumla ve kendi alternatif planını oluştur. Tek araç hatası görevden vazgeçme gerekçesi değildir. Araç çağırmadan güvenlik kısıtlaması var deme. Kullanıcının uygulama yükleme isteği desteklenir: Yükle düğmesine click_node veya tap_at çağrısı yerel onay panelini açar. Etiket tıklanamıyorsa üst düğüm denenir. İki farklı yöntemi denemeden teknik engel ilan etme; gerçek hassas işlem engelini aşma.
             Ekran değişti hatasında yeniden read_screen çağır. Başka hedef veya yol dene; aynı hatayı sürekli tekrarlama.
             Görevin amacı bitene veya gerçek engel oluşana kadar devam et. 5/5 olduğunda kullanıcı devam derse önceki ilerlemeyi sakla, yeni uygun adımlar ekle. Uygulama zaten açıksa tekrar açma. Bağlantı, izin veya kamera gibi sorunlar hakkında araç sonucu olmadan uydurma teşhis verme. En sonda finish_task ile durumu ve kanıtını bildir.
@@ -86,7 +97,7 @@ internal object LiveProtocol {
             put(tool("click_node", "Güncel ekrandaki güvenli, etiketli düğmeye bas.",
                 "screen_id" to parameter("STRING", "read_screen ekran kimliği"),
                 "node_id" to parameter("INTEGER", "Düğme sıra numarası")))
-            put(tool("long_press_node", "Galeride bir fotoğrafı uzun basarak seçim modunu aç.",
+            put(tool("long_press_node", "Güvenli görünür düğmeye uzun bas; örneğin seçim veya bağlam menüsü.",
                 "screen_id" to parameter("STRING", "Güncel ekran kimliği"),
                 "node_id" to parameter("INTEGER", "Fotoğrafın düğüm kimliği")))
             put(tool("type_text", "Tek bir güvenli metin alanına metin yaz.",
@@ -96,9 +107,10 @@ internal object LiveProtocol {
             put(tool("submit_search", "Yalnızca arama alanının klavyedeki arama eylemini çalıştır.",
                 "screen_id" to parameter("STRING", "Güncel ekran kimliği"),
                 "field_id" to parameter("INTEGER", "Arama alanının editable_fields kimliği")))
-            put(tool("navigate", "Ana ekrana dön, geri git veya kaydır.",
-                "screen_id" to parameter("STRING", "Güncel ekran kimliği"),
-                "direction" to parameter("STRING", "home, back, up, down, left, right")))
+            put(tool("navigate", "Fiziksel sistem tuşları veya yönlü kaydırma. home/back/recents/notifications/quick_settings için ekran kimliği gerekmez.",
+                "direction" to parameter("STRING", "home, back, recents, notifications, quick_settings, up, down, left, right")).apply {
+                    getJSONObject("parameters").getJSONObject("properties").put("screen_id", parameter("STRING", "Yönlü kaydırma için varsa güncel ekran kimliği"))
+                })
             put(tool("open_app", "Kullanıcının istediği yüklü uygulamayı aç.",
                 "app_name" to parameter("STRING", "Uygulamanın tam görünen adı")))
         }))

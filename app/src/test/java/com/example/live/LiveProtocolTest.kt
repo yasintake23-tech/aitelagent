@@ -105,6 +105,17 @@ class LiveProtocolTest {
         assertEquals(40, plan.index)
         assertEquals(41, plan.steps.size)
     }
+    @Test fun directSystemNavigationNeedsNoScreenId() {
+        assertEquals("home", LiveProtocol.directNavigation("Ana ekrana çık!"))
+        assertEquals("back", LiveProtocol.directNavigation("Geri git"))
+        assertEquals("recents", LiveProtocol.directNavigation("Son uygulamaları aç"))
+        assertNull(LiveProtocol.directNavigation("Ana ekrana çık ve WhatsApp aç"))
+        val declarations = LiveProtocol.setup().getJSONObject("setup").getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations")
+        val nav = (0 until declarations.length()).map { declarations.getJSONObject(it) }.first { it.getString("name") == "navigate" }
+        val required = nav.getJSONObject("parameters").getJSONArray("required")
+        assertEquals(1, required.length())
+        assertEquals("direction", required.getString(0))
+    }
     @Test fun scopedApprovals() {
         assertNotNull(LiveActionPolicy.approvalKind("com.sec.android.gallery3d", "Sil"))
         assertNotNull(LiveActionPolicy.approvalKind("com.android.vending", "Yükle"))
