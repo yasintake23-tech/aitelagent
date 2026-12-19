@@ -87,7 +87,7 @@ jobs:
 
 
 
-      - name: Build permanent signed release APK
+      - name: Build APK (same application identity)
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         shell: bash
         env:
@@ -113,14 +113,17 @@ jobs:
           "$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner" verify --print-certs release/lumina.apk > release-signature.txt
           test "$(grep -c '^Signer #[0-9]* certificate SHA-256 digest:' release-signature.txt)" -eq 1
           grep -Eqi '^Signer #1 certificate SHA-256 digest: f3963a598e944dc7eea7735967b1b45805b8d247c1619c839b9dd48a4c03d4af$' release-signature.txt
+          "$ANDROID_SDK_ROOT/build-tools/36.0.0/aapt" dump badging release/lumina.apk > release-package.txt
+          grep -Fq "package: name='com.aistudio.aiassistant.rvqmlt' versionCode='$LUMINA_VERSION_CODE' versionName='$LUMINA_VERSION_NAME'" release-package.txt
+          echo "APK size: $(wc -c < release/lumina.apk) bytes"
           echo "LUMINA_VERSION_CODE=$LUMINA_VERSION_CODE" >> "$GITHUB_ENV"
           echo "LUMINA_VERSION_NAME=$LUMINA_VERSION_NAME" >> "$GITHUB_ENV"
 
-      - name: Upload permanent signed APK
+      - name: Upload APK Artifact
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
-          name: lumina-signed-apk
+          name: app-apk
           path: release/lumina.apk
           retention-days: 14
 
