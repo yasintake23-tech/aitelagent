@@ -16,6 +16,7 @@ import com.example.service.AiDeviceAccessibilityService
 import com.example.service.ScreenSnapshot
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -37,7 +38,8 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
             a.clickableNodes == b.clickableNodes && a.editableNodes == b.editableNodes
     private fun requestApproval(node: ScreenNodeData, screen: ScreenSnapshot, kind: String): JSONObject {
         val details = screen.texts.filter { it.isNotBlank() }.take(8).joinToString(" • ").take(220)
-        val text = "$kind — ${label(node)}\nEkran: $details"
+        val draft = if (screen.packageName in setOf("com.whatsapp", "com.whatsapp.w4b")) screen.editableNodes.map { it.text }.filter { it.isNotBlank() }.joinToString(" ").take(250) else ""
+        val text = "$kind — ${label(node)}\nEkran: $details" + if (draft.isNotBlank()) "\nMesaj: $draft" else ""
         pending = Approval(node, screen, text, SystemClock.elapsedRealtime() + 90000)
         return json("ok" to false, "confirmation_required" to true, "confirmation_text" to text,
             "status" to "Kullanıcının gerçek onayını bekle; başka eylem yapma.")
@@ -103,7 +105,7 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
         val pkg = s.packageName.lowercase(Locale.ROOT)
         if (pkg == LiveActionPolicy.PLAY_STORE) return LiveActionPolicy.paymentScreen(s.texts) || s.editableNodes.any { it.viewId.contains("password", true) }
         val risky = listOf("bank", "wallet", "password", "authenticator", "packageinstaller", "permissioncontroller")
-        val words = listOf("password", "şifre", "parola", "pin kodu", "payment", "ödeme", "satın al", "purchase", "credit card", "kredi kartı")
+        val words = listOf("enter password", "şifrenizi girin", "parolanızı girin", "pin kodunu gir", "ödemeyi onayla", "confirm purchase", "kart numarası", "credit card number")
         return risky.any { pkg.contains(it) } || s.texts.any { t -> words.any { t.lowercase(Locale.ROOT).contains(it) } }
     }
     private fun summary(s: ScreenSnapshot): JSONObject {
@@ -116,6 +118,7 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
         return json("ok" to true, "screen_id" to observationId, "package" to s.packageName,
             "visual_available" to (SystemClock.elapsedRealtime() - frameAt() < 3500 && frameAt() > 0),
             "coordinate_space" to "0..1000 full display",
+            "frame_age_ms" to (if (frameAt() > 0L) SystemClock.elapsedRealtime() - frameAt() else -1L),
             "own_screen" to (s.packageName == context.packageName),
             "texts" to JSONArray(if (s.packageName == context.packageName) listOf("Lumina açık. open_app ile uygulama aç veya navigate home kullan.") else s.texts.take(35).map { it.take(160) }),
             "nodes" to JSONArray().apply {
@@ -143,18 +146,22 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
         if (!enabled()) return@withContext blocked("Ekran paylaşımı ve cihaz kontrolü açık değil.")
         val svc = AiDeviceAccessibilityService.instance ?: return@withContext blocked("Erişilebilirlik izni kapalı.")
         if (pending != null) return@withContext blocked("Kullanıcı onayı bekleniyor.")
-        if (name == "read_screen") return@withContext summary(svc.inspectCurrentScreen())
+        if (name == "read_screen") {
+            if (lastGestureAt > 0 && frameAt() <= lastGestureAt)
+                withTimeoutOrNull(1100) { while (frameAt() <= lastGestureAt) delay(80) }
+            return@withContext summary(svc.inspectCurrentScreen())
+        }
         if (name == "list_apps") return@withContext json("ok" to true, "apps" to JSONArray().apply {
             appMatches(args.optString("query")).take(60).forEach {
                 put(json("name" to it.loadLabel(context.packageManager).toString(), "package" to it.activityInfo.packageName))
             }
         })
-        if (steps >= 240) return@withContext blocked("Görev eylem sınırına ulaştı; finish_task ile sonucu bildir.")
+        if (steps >= 800) return@withContext blocked("Görev eylem sınırına ulaştı; finish_task ile sonucu bildir.")
         val before = svc.inspectCurrentScreen()
         val leavingScreen = name == "navigate" && args.optString("direction") in setOf("home", "back")
         if (sensitive(before) && !leavingScreen) return@withContext blocked("Hassas ekran: işlemi kullanıcı yapmalı.")
         val beforeFp = fingerprint(before)
-        if (name != "open_app" && !leavingScreen) {
+        if (name !in setOf("open_app", "web_research") && !leavingScreen) {
             val old = observation
             if (old == null || args.optString("screen_id") != observationId || SystemClock.elapsedRealtime() - observedAt > 15000 ||
                 old.packageName != before.packageName || old.activityName != before.activityName)
@@ -199,7 +206,7 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
                         return@withContext blocked("Hassas alan.")
                 }
                 gesture(svc, Path().apply { moveTo(start.first, start.second)
-                    if (name == "swipe_at") lineTo(end.first, end.second) }, when (name) { "tap_at" -> 80L; "long_press_at" -> 650L; else -> 400L })
+                    if (name == "swipe_at") lineTo(end.first, end.second) }, when (name) { "tap_at" -> 80L; "long_press_at" -> 650L; else -> args.optLong("duration_ms", 400L).coerceIn(150L, 1800L) })
             }
             "click_node", "long_press_node" -> {
                 val i = args.optInt("node_id", -1)
@@ -224,7 +231,9 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
                     else if (!node.bounds.isEmpty && !LiveOverlay.blocks(node.bounds.centerX().toFloat(), node.bounds.centerY().toFloat()))
                         gesture(svc, Path().apply { moveTo(node.bounds.centerX().toFloat(), node.bounds.centerY().toFloat()) }, 650L)
                     else false
-                } else if (native.isClickable) native.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                } else if (native.isClickable) native.performAction(AccessibilityNodeInfo.ACTION_CLICK).also { ok ->
+                    if (ok) LiveFinger.show(svc, Path().apply { moveTo(node.bounds.centerX().toFloat(), node.bounds.centerY().toFloat()) }, 100)
+                }
                 else {
                     val parent = native.parent
                     if (parent != null && parent.isClickable && !parent.isPassword &&
@@ -271,6 +280,16 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
                 }
                 else -> return@withContext blocked("Geçersiz yön.")
             }
+            "web_research" -> {
+                val query = args.optString("query").trim().take(180)
+                if (query.isBlank() || query.contains('@') || Regex("""\d{5,}""").containsMatchIn(query) ||
+                    listOf("password","parola","şifre","telefon numarası","özel mesaj","api key").any { query.contains(it, true) })
+                    return@withContext blocked("Araştırma sorgusu genel teknik bilgi olmalı.")
+                runCatching {
+                    val url = android.net.Uri.parse("https://www.google.com/search").buildUpon().appendQueryParameter("q", query).build()
+                    svc.startActivity(Intent(Intent.ACTION_VIEW, url).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true
+                }.getOrDefault(false)
+            }
             "open_app" -> {
                 val query = args.optString("app_name").trim()
                 val pm = context.packageManager
@@ -290,7 +309,7 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
         }
         if (executed) lastGestureAt = SystemClock.elapsedRealtime()
         if (!executed) { failures++; return@withContext blocked("Android eylemi kabul etmedi.") }
-        svc.awaitScreenSettled(if (name == "open_app") 2200 else 1400, 300)
+        svc.awaitScreenSettled(if (name in setOf("open_app", "web_research")) 1800 else 900, 180)
         val after = svc.inspectCurrentScreen()
         val changed = fingerprint(after) != beforeFp
         val verified = if (name == "open_app") after.packageName == expectedPackage else if (name == "type_text") after.editableNodes.any { it.text == args.optString("text") } ||
@@ -340,8 +359,10 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
             override fun onCompleted(gestureDescription: GestureDescription?) { done.complete(true) }
             override fun onCancelled(gestureDescription: GestureDescription?) { done.complete(false) }
         }, null)) return false
-        return withTimeoutOrNull(2000) { done.await() } ?: false
+        LiveFinger.show(svc, path, duration)
+        return withTimeoutOrNull(duration + 1500) { done.await() } ?: false
     }
 }
+
 
 

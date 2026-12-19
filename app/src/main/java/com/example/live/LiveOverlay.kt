@@ -22,7 +22,7 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
     private val wm = service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private fun dp(value: Int) = (value * service.resources.displayMetrics.density).toInt()
     private fun bg(color: Int, radius: Int) = GradientDrawable().apply {
-        setColor(color); cornerRadius = dp(radius).toFloat()
+        setColor(color); setStroke(dp(1), 0x335F9FFD); cornerRadius = dp(radius).toFloat()
     }
     private val panel = LinearLayout(service).apply {
         orientation = LinearLayout.VERTICAL
@@ -36,6 +36,8 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
     }
     private val orb = LiveOrb(service)
     private val status = label("Bağlanıyor", 10f)
+    private val timer = label("", 14f).apply { visibility = View.GONE; setTextColor(0xFFB7D8FF.toInt()) }
+    private val step = label("", 10f).apply { maxLines = 2; visibility = View.GONE }
     private val mic = label("Mik", 11f)
     private val sound = label("Ses", 11f)
     private val approvalText = label("", 11f).apply { visibility = View.GONE }
@@ -57,6 +59,8 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
     init {
         panel.addView(orb, LinearLayout.LayoutParams(dp(44), dp(44)))
         panel.addView(status)
+        panel.addView(timer)
+        panel.addView(step)
         panel.addView(LinearLayout(service).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(mic, LinearLayout.LayoutParams(0, dp(40), 1f))
@@ -108,8 +112,12 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
     fun update(state: LiveUiState) {
         status.text = if (state.approval.isNotBlank()) "Onaylıyor musunuz?" else state.phase
         approvalText.text = state.approval
-        params.width = dp(if (state.approval.isNotBlank()) 230 else 112)
-        if (shown) runCatching { wm.updateViewLayout(panel, params) }
+        val desiredWidth = dp(if (state.approval.isNotBlank()) 230 else 112)
+        if (params.width != desiredWidth) { params.width = desiredWidth; if (shown) runCatching { wm.updateViewLayout(panel, params) } }
+        timer.visibility = if (state.remaining > 0) View.VISIBLE else View.GONE
+        timer.text = "%02d:%02d".format(state.remaining / 60, state.remaining % 60)
+        step.visibility = if (state.taskStep.isNotBlank()) View.VISIBLE else View.GONE
+        step.text = state.planProgress + " " + state.taskStep
         approvalText.visibility = if (state.approval.isNotBlank()) View.VISIBLE else View.GONE
         approvalRow.visibility = approvalText.visibility
         yes.isEnabled = state.phase != "Uyguluyor"
@@ -120,7 +128,8 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
     }
     fun close() {
         if (shown) runCatching { wm.removeViewImmediate(panel) }
-        shown = false; bounds.setEmpty()
+        shown = false; bounds.setEmpty(); LiveFinger.close()
     }
 }
+
 

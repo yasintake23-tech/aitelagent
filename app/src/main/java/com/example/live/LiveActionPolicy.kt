@@ -12,6 +12,7 @@ internal object LiveActionPolicy {
     fun isGallery(pkg: String) = pkg in galleries
     fun approvalKind(pkg: String, label: String): String? = when {
         isGallery(pkg) && (delete.any { norm(it) == norm(label) } || Regex("""^(?:[0-9]+ (?:öğeyi|fotoğrafi|items?) sil|sil \([0-9]+\))$""").matches(norm(label))) -> "Fotoğraf silme"
+        pkg in setOf("com.whatsapp", "com.whatsapp.w4b") && norm(label) in setOf("gönder", "send") -> "WhatsApp mesaj gönderme"
         pkg == PLAY_STORE && install.any { norm(it) == norm(label) } -> "Play Store uygulama yükleme/güncelleme"
         else -> null
     }
@@ -27,3 +28,4 @@ internal object LiveActionPolicy {
         else -> null
     }
 }
+

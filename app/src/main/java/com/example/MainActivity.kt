@@ -68,6 +68,10 @@ class MainActivity : ComponentActivity() {
                 var keyInput by remember { mutableStateOf("") }
                 var prompt by remember { mutableStateOf("") }
                  
+                val preferences = remember { com.example.live.LivePreferences(this@MainActivity) }
+                var assistantName by remember { mutableStateOf(preferences.name) }
+                var wakeEnabled by remember { mutableStateOf(preferences.wake) }
+                var showAssistantSettings by remember { mutableStateOf(false) }
                 var showLogs by remember { mutableStateOf(false) }
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()
@@ -75,7 +79,7 @@ class MainActivity : ComponentActivity() {
                         horizontalAlignment = Alignment.CenterHorizontally) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text("Lumina", fontSize = 29.sp, fontWeight = FontWeight.SemiBold)
+                                Text(assistantName, fontSize = 29.sp, fontWeight = FontWeight.SemiBold)
                                 Text("Gemini Live", color = Color(0xFFADC8FF), fontSize = 13.sp)
                             }
                             if (hasKey && !changeKey) IconButton(enabled = !state.active, onClick = { changeKey = true; keyInput = "" }) {
@@ -108,6 +112,8 @@ class MainActivity : ComponentActivity() {
                             if (hasKey) TextButton(onClick = { changeKey = false; keyInput = "" }) { Text("Vazgeç") }
                         } else {
                             Text(state.status, style = MaterialTheme.typography.titleLarge)
+                            if (state.remaining > 0) Text("Kalan süre: %02d:%02d".format(state.remaining / 60, state.remaining % 60))
+                            if (state.taskStep.isNotBlank()) Text(state.planProgress + " · " + state.taskStep)
                             if (state.approval.isNotBlank()) {
                                 Card(Modifier.fillMaxWidth().padding(top = 12.dp)) {
                                     Column(Modifier.padding(12.dp)) {
@@ -124,6 +130,17 @@ class MainActivity : ComponentActivity() {
                                 color = Color(0xFFA9B2C3), fontSize = 13.sp)
                             Spacer(Modifier.height(24.dp))
                             if (!state.active) {
+                                TextButton(onClick = { showAssistantSettings = !showAssistantSettings }) { Text("Asistan ayarları") }
+                                if (showAssistantSettings) {
+                                    OutlinedTextField(value = assistantName, onValueChange = { assistantName = it.take(32) },
+                                        label = { Text("Asistan adı") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Adıyla seslen", Modifier.weight(1f))
+                                        Switch(checked = wakeEnabled, onCheckedChange = { wakeEnabled = it })
+                                    }
+                                    Text("Açıkken cihaz içi Türkçe konuşma tanıma gerekir. Yalnızca adıyla başlayan komutlar Gemini'ye iletilir.", fontSize = 12.sp)
+                                    Button(onClick = { preferences.name = assistantName; preferences.wake = wakeEnabled; assistantName = preferences.name; showAssistantSettings = false }) { Text("Kaydet") }
+                                }
                                 Button(modifier = Modifier.fillMaxWidth().height(54.dp), onClick = { begin(true, true) }) {
                                     Icon(Icons.Default.PlayArrow, null); Spacer(Modifier.width(10.dp)); Text("Otonom cihaz görevi")
                                 }
@@ -167,7 +184,7 @@ class MainActivity : ComponentActivity() {
                                             Text("Sen", fontSize = 12.sp, color = Color(0xFFA9B2C3)); Text(state.userText)
                                         }
                                         if (state.assistantText.isNotBlank()) {
-                                            Text("Lumina", fontSize = 12.sp, color = Color(0xFFADC8FF)); Text(state.assistantText)
+                                            Text(assistantName, fontSize = 12.sp, color = Color(0xFFADC8FF)); Text(state.assistantText)
                                         }
                                     }
                                 }
@@ -227,5 +244,6 @@ class MainActivity : ComponentActivity() {
         startService(Intent(this, GeminiLiveService::class.java).setAction(GeminiLiveService.STOP))
     }
 }
+
 
 

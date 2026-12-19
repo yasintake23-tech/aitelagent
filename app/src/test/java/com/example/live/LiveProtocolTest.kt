@@ -19,7 +19,20 @@ class LiveProtocolTest {
         assertTrue(setup.has("outputAudioTranscription"))
         val defs = setup.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations")
         val names = (0 until defs.length()).map { defs.getJSONObject(it).getString("name") }.toSet()
-        assertEquals(setOf("read_screen", "click_node", "type_text", "navigate", "open_app", "list_apps", "submit_search", "finish_task", "checkpoint", "tap_at", "swipe_at", "long_press_node", "long_press_at"), names)
+        assertEquals(setOf("read_screen", "click_node", "type_text", "navigate", "open_app", "list_apps", "submit_search", "finish_task", "checkpoint", "tap_at", "swipe_at", "long_press_node", "long_press_at", "plan_task", "advance_step", "task_status", "web_research"), names)
+    }
+    @Test fun timedPlanAndFollowup() {
+        val plan = LiveTaskPlan()
+        plan.start("10 dk boyunca çalış", 1000L)
+        assertEquals(600L, plan.remaining(1000L))
+        plan.replace("Uygulamayı aç\nHedefi bul")
+        assertTrue(plan.advance("Uygulama açık"))
+        plan.revise("sonra aşağı kaydır", 2000L)
+        assertEquals(1, plan.index)
+        assertEquals(599L, plan.remaining(2000L))
+        assertTrue(plan.expired(601000L))
+        assertEquals("aç", LivePreferences.command("Jarvis, aç", "Jarvis"))
+        assertNull(LivePreferences.command("başka bir konuşma", "Jarvis"))
     }
     @Test fun scopedApprovals() {
         assertNotNull(LiveActionPolicy.approvalKind("com.sec.android.gallery3d", "Sil"))
@@ -74,4 +87,5 @@ class LiveProtocolTest {
         assertFalse(response.getJSONObject("response").getBoolean("ok"))
     }
 }
+
 
