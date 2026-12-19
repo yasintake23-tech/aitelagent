@@ -60,12 +60,23 @@ class MainActivity : ComponentActivity() {
         requestedShare = savedInstanceState?.getBoolean("share") ?: false
         requestedControl = savedInstanceState?.getBoolean("control") ?: false
         enableEdgeToEdge()
+        val bootPrefs = getSharedPreferences("first_boot", MODE_PRIVATE)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(
                 primary = Color(0xFFADC8FF), onPrimary = Color(0xFF102749),
                 background = Color(0xFF101319), surface = Color(0xFF191E27),
                 onSurface = Color(0xFFE8EAF0), onBackground = Color(0xFFE8EAF0)
             )) {
+                var showBoot by remember { mutableStateOf(!bootPrefs.getBoolean("done", false) && !GeminiLiveService.state.value.active) }
+                if (showBoot) {
+                    val prefs = remember { com.example.live.LivePreferences(this@MainActivity) }
+                    FirstBoot(prefs.name) { chosen ->
+                        prefs.name = chosen
+                        bootPrefs.edit().putBoolean("done", true).apply()
+                        showBoot = false
+                    }
+                    return@MaterialTheme
+                }
                 val state by GeminiLiveService.state.collectAsState()
                 var changeKey by remember { mutableStateOf(false) }
                 var keyInput by remember { mutableStateOf("") }
