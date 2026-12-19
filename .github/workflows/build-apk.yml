@@ -7,9 +7,18 @@ on:
     branches: [ "main", "master" ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
-    name: Build Debug APK
+    name: Build and test APK
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
 
     steps:
@@ -75,3 +84,50 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           retention-days: 7
 
+
+
+      - name: Build permanent signed release APK
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$KEYSTORE_BASE64"
+          test -n "$KEYSTORE_PASSWORD"
+          test -n "$KEY_ALIAS"
+          test -n "$KEY_PASSWORD"
+          umask 077
+          export KEYSTORE_PATH="$RUNNER_TEMP/lumina-release.p12"
+          trap 'rm -f "$KEYSTORE_PATH"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          export LUMINA_VERSION_CODE=$((100000 + GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))
+          export LUMINA_VERSION_NAME="1.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+          ./gradlew :app:assembleRelease --no-daemon
+          mkdir -p release
+          cp app/build/outputs/apk/release/app-release.apk release/lumina.apk
+          "$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner" verify --print-certs release/lumina.apk > release-signature.txt
+          grep -qi 'f3963a598e944dc7eea7735967b1b45805b8d247c1619c839b9dd48a4c03d4af' release-signature.txt
+          echo "LUMINA_VERSION_CODE=$LUMINA_VERSION_CODE" >> "$GITHUB_ENV"
+          echo "LUMINA_VERSION_NAME=$LUMINA_VERSION_NAME" >> "$GITHUB_ENV"
+
+      - name: Upload permanent signed APK
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumina-signed-apk
+          path: release/lumina.apk
+          retention-days: 14
+
+      - name: Publish update
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA" || exit 0
+          gh release create "v$LUMINA_VERSION_CODE" release/lumina.apk --target "$GITHUB_SHA" --title "Lumina $LUMINA_VERSION_NAME" --generate-notes --latest

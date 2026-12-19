@@ -31,6 +31,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.live.GeminiLiveService
 import com.example.live.LiveKeyStore
+import com.example.live.LiveUpdater
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 import com.example.service.AiDeviceAccessibilityService
 import com.example.data.security.AgentLogStore
 
@@ -73,6 +76,22 @@ class MainActivity : ComponentActivity() {
                 var wakeEnabled by remember { mutableStateOf(preferences.wake) }
                 var showAssistantSettings by remember { mutableStateOf(false) }
                 var showLogs by remember { mutableStateOf(false) }
+                val updateScope = rememberCoroutineScope()
+                var update by remember { mutableStateOf<LiveUpdater.Update?>(null) }
+                var updateFile by remember { mutableStateOf<java.io.File?>(null) }
+                var updateBusy by remember { mutableStateOf(false) }
+                var updateStatus by remember { mutableStateOf("") }
+                fun checkUpdate() {
+                    if (updateBusy) return
+                    updateScope.launch {
+                        updateBusy = true
+                        try { update = LiveUpdater.check(); updateStatus = if (update == null) "Son sürümdesin" else "" }
+                        catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { updateStatus = "Güncelleme kontrol edilemedi" }
+                        finally { updateBusy = false }
+                    }
+                }
+                LaunchedEffect(Unit) { checkUpdate() }
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()
                         .verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 18.dp),
@@ -85,6 +104,34 @@ class MainActivity : ComponentActivity() {
                             if (hasKey && !changeKey) IconButton(enabled = !state.active, onClick = { changeKey = true; keyInput = "" }) {
                                 Icon(Icons.Default.Settings, "Gemini API ayarları")
                             }
+                        }
+                        if (!state.active) {
+                            val available = update
+                            if (available != null) {
+                                Card(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                                    Column(Modifier.padding(12.dp)) {
+                                        Text(available.title, fontWeight = FontWeight.SemiBold)
+                                        if (updateStatus.isNotBlank()) Text(updateStatus, fontSize = 12.sp)
+                                        Button(enabled = !updateBusy, onClick = {
+                                            val downloaded = updateFile
+                                            if (downloaded != null) {
+                                                runCatching { LiveUpdater.install(this@MainActivity, downloaded) }
+                                                    .onFailure { updateStatus = "Kurulum ekranı açılamadı" }
+                                            } else updateScope.launch {
+                                                updateBusy = true
+                                                try {
+                                                    val file = LiveUpdater.download(this@MainActivity, available) { percent ->
+                                                        updateScope.launch { updateStatus = "İndiriliyor · $percent%" }
+                                                    }
+                                                    updateFile = file; updateStatus = "İmza doğrulandı. Kurulum için dokun."
+                                                } catch (e: CancellationException) { throw e }
+                                                catch (_: Exception) { updateStatus = "İndirme veya APK doğrulama başarısız" }
+                                                finally { updateBusy = false }
+                                            }
+                                        }) { Text(if (updateFile == null) "Güncellemeyi indir" else "Güncellemeyi kur") }
+                                    }
+                                }
+                            } else TextButton(enabled = !updateBusy, onClick = { checkUpdate() }) { Text(if (updateBusy) "Sürüm kontrol ediliyor" else updateStatus.ifBlank { "Güncellemeyi kontrol et" }) }
                         }
                         Spacer(Modifier.height(28.dp))
                         Box(Modifier.size(144.dp).background(Brush.radialGradient(listOf(
