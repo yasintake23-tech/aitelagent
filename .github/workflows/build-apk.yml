@@ -77,7 +77,8 @@ jobs:
           path: build.log
           retention-days: 7
 
-      - name: Upload APK Artifact
+      - name: Upload APK Artifact (debug, not for updates)
+        if: github.ref != 'refs/heads/main' || github.event_name == 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: app-debug-apk
@@ -110,7 +111,8 @@ jobs:
           mkdir -p release
           cp app/build/outputs/apk/release/app-release.apk release/lumina.apk
           "$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner" verify --print-certs release/lumina.apk > release-signature.txt
-          grep -qi 'f3963a598e944dc7eea7735967b1b45805b8d247c1619c839b9dd48a4c03d4af' release-signature.txt
+          test "$(grep -c '^Signer #[0-9]* certificate SHA-256 digest:' release-signature.txt)" -eq 1
+          grep -Eqi '^Signer #1 certificate SHA-256 digest: f3963a598e944dc7eea7735967b1b45805b8d247c1619c839b9dd48a4c03d4af$' release-signature.txt
           echo "LUMINA_VERSION_CODE=$LUMINA_VERSION_CODE" >> "$GITHUB_ENV"
           echo "LUMINA_VERSION_NAME=$LUMINA_VERSION_NAME" >> "$GITHUB_ENV"
 
@@ -131,3 +133,4 @@ jobs:
           set -euo pipefail
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA" || exit 0
           gh release create "v$LUMINA_VERSION_CODE" release/lumina.apk --target "$GITHUB_SHA" --title "Lumina $LUMINA_VERSION_NAME" --generate-notes --latest
+

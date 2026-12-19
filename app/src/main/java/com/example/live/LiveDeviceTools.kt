@@ -23,7 +23,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 
-internal class LiveDeviceTools(private val context: Context, private val frameAt: () -> Long, private val enabled: () -> Boolean) {
+internal class LiveDeviceTools(private val context: Context, private val frameAt: () -> Long, private val frameSize: () -> Pair<Int, Int>?, private val enabled: () -> Boolean) {
     private var observation: ScreenSnapshot? = null
     private var observationId = ""
     private var observedAt = 0L
@@ -111,24 +111,33 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
     private fun summary(s: ScreenSnapshot): JSONObject {
         observation = null
         if (sensitive(s)) return blocked("Hassas ekran: kullanıcı devam etmeli.")
-        if (s.packageName.isBlank()) return blocked("Erişilebilirlik ekranı henüz hazır değil. Yeniden oku.")
+        if (s.packageName.isBlank() || s.nodeCount == 0) return blocked("Erişilebilirlik ekranı henüz hazır değil. Yeniden oku.")
+        val size = AiDeviceAccessibilityService.instance?.let { fullDisplaySize(it) } ?: (0 to 0)
+        fun bounds(n: ScreenNodeData): JSONObject = json(
+            "left" to LiveGeometry.normalize(n.bounds.left, size.first),
+            "top" to LiveGeometry.normalize(n.bounds.top, size.second),
+            "right" to LiveGeometry.normalize(n.bounds.right - 1, size.first),
+            "bottom" to LiveGeometry.normalize(n.bounds.bottom - 1, size.second),
+            "center_x" to LiveGeometry.normalize(n.bounds.centerX(), size.first),
+            "center_y" to LiveGeometry.normalize(n.bounds.centerY(), size.second))
         observation = s
         observationId = java.util.UUID.randomUUID().toString()
         observedAt = SystemClock.elapsedRealtime()
         return json("ok" to true, "screen_id" to observationId, "package" to s.packageName,
-            "visual_available" to (SystemClock.elapsedRealtime() - frameAt() < 3500 && frameAt() > 0),
-            "coordinate_space" to "0..1000 full display",
+            "visual_available" to (SystemClock.elapsedRealtime() - frameAt() < 5000 && frameAt() > lastGestureAt && frameSize() == size),
+            "coordinate_space" to "normalized 0..1000 full display; use normalized_bounds centers, NOT pixels",
+            "display_width_px" to size.first, "display_height_px" to size.second,
             "frame_age_ms" to (if (frameAt() > 0L) SystemClock.elapsedRealtime() - frameAt() else -1L),
             "own_screen" to (s.packageName == context.packageName),
             "texts" to JSONArray(if (s.packageName == context.packageName) listOf("Lumina açık. open_app ile uygulama aç veya navigate home kullan.") else s.texts.take(35).map { it.take(160) }),
             "nodes" to JSONArray().apply {
                 if (s.packageName != context.packageName) nodes(s).forEachIndexed { i, n ->
                     put(json("id" to i, "label" to label(n).take(160), "clickable" to n.isClickable,
-                        "view_id" to n.viewId, "bounds" to n.bounds.flattenToString()))
+                        "view_id" to n.viewId, "normalized_bounds" to bounds(n)))
                 }
             }, "editable_fields" to JSONArray().apply {
                 if (s.packageName != context.packageName) s.editableNodes.forEachIndexed { i, n ->
-                    put(json("id" to i, "label" to label(n), "view_id" to n.viewId, "bounds" to n.bounds.flattenToString()))
+                    put(json("id" to i, "label" to label(n), "view_id" to n.viewId, "normalized_bounds" to bounds(n)))
                 }
             })
     }
@@ -148,7 +157,7 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
         if (pending != null) return@withContext blocked("Kullanıcı onayı bekleniyor.")
         if (name == "read_screen") {
             if (lastGestureAt > 0 && frameAt() <= lastGestureAt)
-                withTimeoutOrNull(1100) { while (frameAt() <= lastGestureAt) delay(80) }
+                withTimeoutOrNull(1800) { while (frameAt() <= lastGestureAt) delay(80) }
             return@withContext summary(svc.inspectCurrentScreen())
         }
         if (name == "list_apps") return@withContext json("ok" to true, "apps" to JSONArray().apply {
@@ -156,7 +165,7 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
                 put(json("name" to it.loadLabel(context.packageManager).toString(), "package" to it.activityInfo.packageName))
             }
         })
-        if (steps >= 800) return@withContext blocked("Görev eylem sınırına ulaştı; finish_task ile sonucu bildir.")
+        if (steps >= 3600) return@withContext blocked("Görev eylem sınırına ulaştı; finish_task ile sonucu bildir.")
         val before = svc.inspectCurrentScreen()
         val leavingScreen = name == "navigate" && args.optString("direction") in setOf("home", "back")
         if (sensitive(before) && !leavingScreen) return@withContext blocked("Hassas ekran: işlemi kullanıcı yapmalı.")
@@ -174,10 +183,11 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
         val executed = when (name) {
             "tap_at", "swipe_at", "long_press_at" -> {
                 if (name == "long_press_at" && !LiveActionPolicy.isGallery(before.packageName)) return@withContext blocked("Uzun basma yalnızca galeride seçim için etkin.")
-                if (frameAt() <= lastGestureAt || SystemClock.elapsedRealtime() - frameAt() > 3500 ||
+                if (frameAt() <= lastGestureAt || SystemClock.elapsedRealtime() - frameAt() > 5000 ||
                     (name != "swipe_at" && observation?.let { fingerprint(it) } != beforeFp))
                     return@withContext blocked("Görsel güncel değil. Yeni video karesini ve ekranı oku.")
                 val size = fullDisplaySize(svc)
+                if (frameSize() != size) return@withContext blocked("Video ve dokunma ekranı boyutları eşleşmiyor; read_screen çağır.")
                 fun point(x: String, y: String): Pair<Float, Float>? =
                     LiveGeometry.point(args.optInt(x, -1), args.optInt(y, -1), size.first, size.second)
                 val start = (if (name != "swipe_at") point("x", "y") else point("x1", "y1"))
@@ -205,8 +215,9 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
                     if (passwordAt(svc.rootInActiveWindow, start.first.toInt(), start.second.toInt()))
                         return@withContext blocked("Hassas alan.")
                 }
+                com.example.data.security.AgentLogStore.record(context, "INFO", "GeminiLive", "Gesture $name: normalized=${args.optInt(if (name == "swipe_at") "x1" else "x")},${args.optInt(if (name == "swipe_at") "y1" else "y")} mapped=${start.first.toInt()},${start.second.toInt()} to ${end.first.toInt()},${end.second.toInt()}; display=${size.first}x${size.second}")
                 gesture(svc, Path().apply { moveTo(start.first, start.second)
-                    if (name == "swipe_at") lineTo(end.first, end.second) else lineTo(start.first + .01f, start.second) }, when (name) { "tap_at" -> 80L; "long_press_at" -> 650L; else -> args.optLong("duration_ms", 400L).coerceIn(150L, 1800L) })
+                    if (name == "swipe_at") lineTo(end.first, end.second) }, when (name) { "tap_at" -> 80L; "long_press_at" -> 650L; else -> args.optLong("duration_ms", 400L).coerceIn(150L, 1800L) })
             }
             "click_node", "long_press_node" -> {
                 val i = args.optInt("node_id", -1)
@@ -276,7 +287,7 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
                 "up", "down", "left", "right" -> {
                     val direction = args.optString("direction")
                     val action = if (direction == "up" || direction == "left") AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-                    scrollNode(svc.rootInActiveWindow, action) || swipe(svc, direction)
+                    swipe(svc, direction) || (direction in setOf("up", "down") && scrollNode(svc.rootInActiveWindow, action))
                 }
                 else -> return@withContext blocked("Geçersiz yön.")
             }
@@ -309,15 +320,18 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
         }
         if (executed) lastGestureAt = SystemClock.elapsedRealtime()
         if (!executed) { failures++; return@withContext blocked("Android eylemi kabul etmedi.") }
-        svc.awaitScreenSettled(if (name in setOf("open_app", "web_research")) 1800 else 900, 180)
+        delay(if (name in setOf("open_app", "web_research")) 450 else 220)
+        svc.awaitScreenSettled(if (name in setOf("open_app", "web_research")) 3000 else 1600, 260)
+        if (frameAt() <= lastGestureAt) withTimeoutOrNull(1500) { while (frameAt() <= lastGestureAt) delay(80) }
         val after = svc.inspectCurrentScreen()
-        val changed = fingerprint(after) != beforeFp
+        val changed = after.nodeCount > 0 && (fingerprint(after) != beforeFp ||
+            before.clickableNodes.map { it.bounds } != after.clickableNodes.map { it.bounds })
         val verified = if (name == "open_app") after.packageName == expectedPackage else if (name == "type_text") after.editableNodes.any { it.text == args.optString("text") } ||
             after.texts.any { it == args.optString("text") } else changed
-        failures = 0
+        failures = if (verified) 0 else failures + 1
         observation = null
-        json("ok" to verified, "dispatched" to true, "screen_changed" to changed,
-            "status" to if (verified) "Gözlenen ekran değişikliği; ana hedefi ayrıca doğrula." else "Android eylemi kabul etti; tekrar etme, yeni ekranı inceleyip sonucu doğrula.",
+        json("ok" to verified, "dispatched" to true, "verified" to verified, "screen_changed" to changed,
+            "status" to if (verified) "Gözlenen ekran değişikliği; ana hedefi ayrıca doğrula." else "Android eylemi kabul etti ama sonuç doğrulanmadı. Güncel ekranı incele; aynı hedef hâlâ görünüyorsa alternatif güvenli yöntem dene. Tekrar gönderme/silme/yükleme yapma.",
             "screen" to summary(after))
     }
     private fun scrollNode(root: AccessibilityNodeInfo?, action: Int): Boolean {
@@ -336,7 +350,10 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
                 else -> { moveTo(w*.2f,h*.5f); lineTo(w*.8f,h*.5f) }
             }
         }
-        return gesture(svc, path, 320)
+        val measure = android.graphics.PathMeasure(path, false)
+        val start = FloatArray(2)
+        if (measure.getPosTan(0f, start, null) && LiveOverlay.blocks(start[0], start[1])) return false
+        return gesture(svc, path, 400)
     }
     private fun passwordAt(root: AccessibilityNodeInfo?, x: Int, y: Int): Boolean {
         if (root == null) return false
@@ -353,16 +370,20 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
     }
     private suspend fun gesture(svc: AiDeviceAccessibilityService, path: Path, duration: Long): Boolean {
         if (!enabled()) return false
+        LiveFinger.close()
         val done = CompletableDeferred<Boolean>()
         val gesture = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, duration)).build()
         if (!svc.dispatchGesture(gesture, object : android.accessibilityservice.AccessibilityService.GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) { done.complete(true) }
             override fun onCancelled(gestureDescription: GestureDescription?) { done.complete(false) }
         }, null)) return false
-        LiveFinger.show(svc, path, duration)
-        return withTimeoutOrNull(duration + 1500) { done.await() } ?: false
+        val completed = withTimeoutOrNull(duration + 1500) { done.await() } ?: false
+        com.example.data.security.AgentLogStore.record(context, if (completed) "INFO" else "WARN", "GeminiLive", "Gesture callback: completed=$completed, duration_ms=$duration")
+        if (completed) LiveFinger.show(svc, path, duration)
+        return completed
     }
 }
+
 
 
 

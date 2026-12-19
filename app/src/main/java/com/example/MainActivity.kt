@@ -85,13 +85,24 @@ class MainActivity : ComponentActivity() {
                     if (updateBusy) return
                     updateScope.launch {
                         updateBusy = true
-                        try { update = LiveUpdater.check(); updateStatus = if (update == null) "Son sürümdesin" else "" }
+                        try {
+                            val latest = LiveUpdater.check(this@MainActivity)
+                            if (latest?.code != update?.code || latest == null) updateFile = null
+                            update = latest
+                            updateStatus = if (latest == null) "Son sürümdesin" else if (updateFile != null) "İmza doğrulandı. Kurulum için dokun." else ""
+                        }
                         catch (e: CancellationException) { throw e }
-                        catch (_: Exception) { updateStatus = "Güncelleme kontrol edilemedi" }
+                        catch (e: Exception) { update = null; updateFile = null; updateStatus = e.message ?: "Güncelleme kontrol edilemedi" }
                         finally { updateBusy = false }
                     }
                 }
-                LaunchedEffect(Unit) { checkUpdate() }
+                DisposableEffect(Unit) {
+                    val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                        if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) checkUpdate()
+                    }
+                    lifecycle.addObserver(observer)
+                    onDispose { lifecycle.removeObserver(observer) }
+                }
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()
                         .verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 18.dp),
@@ -115,8 +126,8 @@ class MainActivity : ComponentActivity() {
                                         Button(enabled = !updateBusy, onClick = {
                                             val downloaded = updateFile
                                             if (downloaded != null) {
-                                                runCatching { LiveUpdater.install(this@MainActivity, downloaded) }
-                                                    .onFailure { updateStatus = "Kurulum ekranı açılamadı" }
+                                                runCatching { LiveUpdater.install(this@MainActivity, downloaded, available) }
+                                                    .onFailure { updateFile = null; updateStatus = it.message ?: "Kurulum ekranı açılamadı"; checkUpdate() }
                                             } else updateScope.launch {
                                                 updateBusy = true
                                                 try {
@@ -125,7 +136,7 @@ class MainActivity : ComponentActivity() {
                                                     }
                                                     updateFile = file; updateStatus = "İmza doğrulandı. Kurulum için dokun."
                                                 } catch (e: CancellationException) { throw e }
-                                                catch (_: Exception) { updateStatus = "İndirme veya APK doğrulama başarısız" }
+                                                catch (e: Exception) { updateFile = null; updateStatus = e.message ?: "İndirme veya APK doğrulama başarısız" }
                                                 finally { updateBusy = false }
                                             }
                                         }) { Text(if (updateFile == null) "Güncellemeyi indir" else "Güncellemeyi kur") }
@@ -160,7 +171,7 @@ class MainActivity : ComponentActivity() {
                         } else {
                             Text(state.status, style = MaterialTheme.typography.titleLarge)
                             if (state.remaining > 0) Text("Kalan süre: %02d:%02d".format(state.remaining / 60, state.remaining % 60))
-                            if (state.taskStep.isNotBlank()) Text(state.planProgress + " · " + state.taskStep)
+                            if (state.planProgress.isNotBlank()) Text(state.planProgress + " tamamlandı" + if (state.taskStep.isNotBlank()) " · " + state.taskStep else "")
                             if (state.approval.isNotBlank()) {
                                 Card(Modifier.fillMaxWidth().padding(top = 12.dp)) {
                                     Column(Modifier.padding(12.dp)) {
@@ -291,6 +302,7 @@ class MainActivity : ComponentActivity() {
         startService(Intent(this, GeminiLiveService::class.java).setAction(GeminiLiveService.STOP))
     }
 }
+
 
 
 

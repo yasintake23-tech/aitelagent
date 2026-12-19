@@ -13,11 +13,15 @@ internal class LiveTaskPlan {
         deadline = durationSeconds(command)?.let { now + it * 1000L } ?: 0L
     }
     fun revise(command: String, now: Long) {
-        durationSeconds(command)?.let { deadline = now + it * 1000L }
+        val text = command.lowercase(Locale("tr", "TR"))
+        if (listOf("süreyi", "süresini", "zamanlayıcı", "kalan süre", "dakika daha", "dk daha").any { text.contains(it) })
+            durationSeconds(command)?.let { deadline = now + it * 1000L }
     }
     fun replace(lines: String) {
-        steps = lines.lines().map { it.trim().take(160) }.filter { it.isNotBlank() }.take(24)
-        index = 0; failures = 0
+        val completed = steps.take(index)
+        val remaining = lines.lines().map { it.trim().take(160) }
+            .filter { it.isNotBlank() && it !in completed }.distinct()
+        steps = completed + remaining.take(24 - completed.size)
     }
     fun advance(proof: String): Boolean {
         if (proof.isBlank() || index >= steps.size) return false
@@ -38,3 +42,4 @@ internal class LiveTaskPlan {
         }
     }
 }
+

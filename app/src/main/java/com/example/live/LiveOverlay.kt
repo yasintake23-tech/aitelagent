@@ -116,8 +116,8 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         if (params.width != desiredWidth) { params.width = desiredWidth; if (shown) runCatching { wm.updateViewLayout(panel, params) } }
         timer.visibility = if (state.remaining > 0) View.VISIBLE else View.GONE
         timer.text = "%02d:%02d".format(state.remaining / 60, state.remaining % 60)
-        step.visibility = if (state.taskStep.isNotBlank()) View.VISIBLE else View.GONE
-        step.text = state.planProgress + " " + state.taskStep
+        step.visibility = if (state.planProgress.isNotBlank() || state.taskStep.isNotBlank()) View.VISIBLE else View.GONE
+        step.text = listOf(state.planProgress.takeIf { it.isNotBlank() }?.let { "$it tamamlandı" }.orEmpty(), state.taskStep).filter { it.isNotBlank() }.joinToString("\n")
         approvalText.visibility = if (state.approval.isNotBlank()) View.VISIBLE else View.GONE
         approvalRow.visibility = approvalText.visibility
         yes.isEnabled = state.phase != "Uyguluyor"
@@ -131,5 +131,6 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         shown = false; bounds.setEmpty(); LiveFinger.close()
     }
 }
+
 
 

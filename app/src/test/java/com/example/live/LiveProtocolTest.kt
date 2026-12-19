@@ -34,6 +34,35 @@ class LiveProtocolTest {
         assertEquals("aç", LivePreferences.command("Jarvis, aç", "Jarvis"))
         assertNull(LivePreferences.command("başka bir konuşma", "Jarvis"))
     }
+    @Test fun replanningKeepsVerifiedProgressAndOriginalDeadline() {
+        val plan = LiveTaskPlan()
+        plan.start("10 dk boyunca çalış", 1000L)
+        plan.replace("Aç\nBul\nYap")
+        assertTrue(plan.advance("Uygulama açıldı"))
+        plan.result(false)
+        plan.replace("Aç\nAlternatif bul\nYap")
+        assertEquals(listOf("Aç", "Alternatif bul", "Yap"), plan.steps)
+        assertEquals(1, plan.index)
+        assertEquals(1, plan.failures)
+        plan.revise("2 dk uzunluğundaki videoyu bul", 120000L)
+        assertEquals(601000L, plan.deadline)
+        assertFalse(plan.expired(121000L))
+        plan.revise("süreyi 5 dk yap", 120000L)
+        assertEquals(420000L, plan.deadline)
+    }
+    @Test fun normalizedCoordinatesRoundTripAndRejectCroppedFrames() {
+        for ((w, h) in listOf(1080 to 2340, 2340 to 1080, 720 to 1600)) {
+            val x = w / 3; val y = h * 2 / 3
+            val point = LiveGeometry.point(LiveGeometry.normalize(x, w), LiveGeometry.normalize(y, h), w, h)!!
+            assertEquals(x.toFloat(), point.first, 2f)
+            assertEquals(y.toFloat(), point.second, 2f)
+            assertTrue(LiveGeometry.matchesDisplay(w, h, w, h))
+            assertFalse(LiveGeometry.matchesDisplay(w / 2, h / 2, w, h))
+        }
+        assertFalse(LiveUpdater.newer(100100L, 100100L))
+        assertFalse(LiveUpdater.newer(100101L, 100100L))
+        assertTrue(LiveUpdater.newer(100100L, 100101L))
+    }
     @Test fun scopedApprovals() {
         assertNotNull(LiveActionPolicy.approvalKind("com.sec.android.gallery3d", "Sil"))
         assertNotNull(LiveActionPolicy.approvalKind("com.android.vending", "Yükle"))
@@ -87,5 +116,6 @@ class LiveProtocolTest {
         assertFalse(response.getJSONObject("response").getBoolean("ok"))
     }
 }
+
 
 

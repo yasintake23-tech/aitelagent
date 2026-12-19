@@ -49,7 +49,7 @@ object ScreenObserver {
             }
 
             if (node.isPassword) return
-            val text = node.text?.toString()?.trim() ?: ""
+            val text = if (node.isPassword) "" else node.text?.toString()?.trim() ?: ""
             val desc = node.contentDescription?.toString()?.trim() ?: ""
             val rawViewId = node.viewIdResourceName ?: ""
             val viewId = rawViewId.substringAfterLast("/")
@@ -85,9 +85,11 @@ object ScreenObserver {
                 )
 
                 // Görünür ve geçerli düğümleri listeye ekle
-                if (clickableList.size < 40) {
+                if (clickableList.size < 100) {
                     val isDuplicate = clickableList.any { existing ->
-                        existing.bounds == bounds && (existing.text == text || existing.contentDescription == desc)
+                        existing.bounds == bounds && existing.text == nodeData.text &&
+                            existing.contentDescription == nodeData.contentDescription && existing.viewId == nodeData.viewId &&
+                            existing.isClickable == nodeData.isClickable
                     }
                     if (!isDuplicate) {
                         clickableList.add(nodeData)
@@ -107,9 +109,9 @@ object ScreenObserver {
 
         return ScreenSnapshot(
             packageName = root.packageName?.toString()?.takeIf { it.isNotBlank() } ?: currentPackage,
-            activityName = currentActivity.ifBlank { root.className?.toString() ?: "" },
+            activityName = root.className?.toString()?.takeIf { it.isNotBlank() } ?: currentActivity,
             nodeCount = count,
-            texts = textList.distinct().take(15),
+            texts = textList.distinct().take(35),
             clickableNodes = clickableList,
             editableNodes = editableList
         )
@@ -129,3 +131,4 @@ object ScreenObserver {
         return ScreenFingerprintGenerator.generateFingerprint(snapshot)
     }
 }
+
