@@ -35,7 +35,7 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         setPadding(dp(4), dp(6), dp(4), dp(6))
     }
     private val orb = LiveOrb(service)
-    private val status = label("Bağlanıyor", 10f)
+    private val status = label("Bağlanıyor", 10f).apply { maxLines = 3 }
     private val timer = label("", 14f).apply { visibility = View.GONE; setTextColor(0xFFB7D8FF.toInt()) }
     private val step = label("", 10f).apply { maxLines = 2; visibility = View.GONE }
     private val mic = label("Mik", 11f)
@@ -120,7 +120,13 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
     }
     fun update(state: LiveUiState) {
         listen.text = if (state.userFocus) "Dinliyorum…" else "Beni dinle"
-        status.text = if (state.userFocus || state.status.contains("seni dinliyor •")) "Seni dinliyorum" else if (state.approval.isNotBlank()) "Onaylıyor musunuz?" else state.phase
+        status.text = when {
+            state.status.contains("ses tanıma kullanılamıyor") -> "Ses tanıma yok"
+            state.approval.isNotBlank() -> "Onaylıyor musunuz?"
+            state.waitReason.isNotBlank() -> state.waitReason
+            state.userFocus || state.status.contains("seni dinliyor •") -> "Seni dinliyorum"
+            else -> state.phase
+        }
         approvalText.text = state.approval
         val desiredWidth = dp(if (state.approval.isNotBlank()) 230 else 112)
         if (params.width != desiredWidth) { params.width = desiredWidth; if (shown) runCatching { wm.updateViewLayout(panel, params) } }

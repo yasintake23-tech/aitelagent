@@ -19,7 +19,7 @@ class LiveProtocolTest {
         assertTrue(setup.has("outputAudioTranscription"))
         val defs = setup.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations")
         val names = (0 until defs.length()).map { defs.getJSONObject(it).getString("name") }.toSet()
-        assertEquals(setOf("read_screen", "click_node", "type_text", "navigate", "open_app", "list_apps", "submit_search", "finish_task", "checkpoint", "tap_at", "swipe_at", "long_press_node", "long_press_at", "plan_task", "extend_plan", "task_timer", "wait_screen", "advance_step", "task_status", "web_research"), names)
+        assertEquals(setOf("read_screen", "click_node", "type_text", "navigate", "open_app", "list_apps", "submit_search", "finish_task", "checkpoint", "tap_at", "swipe_at", "long_press_node", "long_press_at", "plan_task", "extend_plan", "task_timer", "wait_screen", "wait_for_user", "advance_step", "task_status", "web_research"), names)
     }
     @Test fun timedPlanAndFollowup() {
         val plan = LiveTaskPlan()
@@ -103,6 +103,8 @@ class LiveProtocolTest {
         assertEquals(LiveTurnPolicy.Next.CONTINUE, policy.afterTurn(5, 5, true, true, "Devam ediyorum"))
         assertEquals(LiveTurnPolicy.Next.CONTINUE, policy.afterTurn(5, 5, true, false, "Bir sonraki adım"))
         assertEquals(LiveTurnPolicy.Next.CONTINUE, policy.afterTurn(0, 1, false, false, "Ekranı inceliyorum"))
+        assertEquals(LiveTurnPolicy.Next.WAIT_FOR_USER, policy.afterTurn(4, 5, true, false, "Son düğmeye sen bas, talimatını bekliyorum."))
+        assertEquals(LiveTurnPolicy.Next.WAIT_FOR_USER, policy.afterTurn(4, 5, true, true, "Yardımına ihtiyacım var."))
         assertEquals("home", LiveProtocol.directNavigation("Ana ekrana dönebilir misin?"))
     }
     @Test fun verifiedSingleStepAndFinalReconciliation() {

@@ -11,10 +11,15 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 
 /** On-device speech recognition; no audio is forwarded to Gemini in wake mode. */
-internal class LiveWakeListener(private val context: Context, private val onText: (List<String>) -> Unit, private val onPartial: (List<String>) -> Unit, private val onError: () -> Unit) {
+internal class LiveWakeListener(private val context: Context, private val onText: (List<String>) -> Unit, private val onPartial: (List<String>) -> Unit, private val onError: (Int) -> Unit, private val onReady: () -> Unit) {
     private val handler = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
     private var active = false
+    private var generation = 0L
+    private var fatal = false
+    private var retryAt = 0L
+    fun requestRetry() { fatal = false; retryAt = 0L }
+    fun needsStart(): Boolean = !active && !fatal && android.os.SystemClock.elapsedRealtime() >= retryAt
     private val restart = Runnable { listen() }
     private fun listen() {
         if (!active) return
@@ -24,35 +29,47 @@ internal class LiveWakeListener(private val context: Context, private val onText
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-        }) }.onFailure { onError(); stop() }
+        }) }.onFailure { stop(); retryAt = android.os.SystemClock.elapsedRealtime() + 1500; onError(SpeechRecognizer.ERROR_CLIENT) }
     }
     private fun again(delay: Long = 250) { handler.removeCallbacks(restart); if (active) handler.postDelayed(restart, delay) }
     fun start(): Boolean {
         if (active) return true
-        if (Build.VERSION.SDK_INT < 31 || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) return false
+        if (!needsStart()) return false
+        if (Build.VERSION.SDK_INT < 31 || !runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false)) { fatal = true; onError(SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE); return false }
+        val token = ++generation
         return runCatching {
             recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(context).apply {
                 setRecognitionListener(object : RecognitionListener {
-                    override fun onReadyForSpeech(params: Bundle?) {}
+                    override fun onReadyForSpeech(params: Bundle?) { if (active && token == generation) onReady() }
                     override fun onBeginningOfSpeech() {}
                     override fun onRmsChanged(rmsdB: Float) {}
                     override fun onBufferReceived(buffer: ByteArray?) {}
                     override fun onEndOfSpeech() {}
                     override fun onError(error: Int) {
-                        if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS || error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) { stop(); this@LiveWakeListener.onError() } else again(if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1200 else 350)
+                        if (!active || token != generation) return
+                        if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS || error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) {
+                            fatal = true; stop(); this@LiveWakeListener.onError(error)
+                        } else if (error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_AUDIO) {
+                            stop(); retryAt = android.os.SystemClock.elapsedRealtime() + 1000L
+                        } else again(350)
                     }
                     override fun onResults(results: Bundle?) {
+                        if (!active || token != generation) return
                         if (active) results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.takeIf { it.isNotEmpty() }?.let(onText)
                         again()
                     }
                     override fun onPartialResults(partialResults: Bundle?) {
-                        if (active) partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.takeIf { it.isNotEmpty() }?.let(onPartial)
+                        if (active && token == generation) partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.takeIf { it.isNotEmpty() }?.let(onPartial)
                     }
                     override fun onEvent(eventType: Int, params: Bundle?) {}
                 })
             }
             active = true; listen(); active
-        }.getOrDefault(false)
+        }.onFailure { stop(); retryAt = android.os.SystemClock.elapsedRealtime() + 1500; onError(SpeechRecognizer.ERROR_CLIENT) }.getOrDefault(false)
     }
-    fun stop() { active = false; handler.removeCallbacks(restart); runCatching { recognizer?.cancel(); recognizer?.destroy() }; recognizer = null }
+    fun stop() {
+        active = false; generation++; handler.removeCallbacks(restart)
+        val old = recognizer; recognizer = null
+        runCatching { old?.cancel() }; runCatching { old?.destroy() }
+    }
 }
