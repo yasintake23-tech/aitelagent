@@ -97,7 +97,10 @@ class GeminiLiveService : Service() {
     private var voiceBuffer = ""
     private var wakeArmedUntil = 0L
     private var lastVoiceAt = 0L
-    private var speechUntil = 0L
+    @Volatile private var speechUntil = 0L
+    @Volatile private var echoGuardUntil = 0L
+    private var wakeSuspendedForSpeech = false
+    private fun echoGuard() = !speakerMuted && SystemClock.elapsedRealtime() < maxOf(speechUntil + 300L, echoGuardUntil)
     private fun speaking() = !speakerMuted && SystemClock.elapsedRealtime() < speechUntil
     private suspend fun awaitSpeechAndInput() {
         withTimeoutOrNull(45000) {
@@ -128,14 +131,24 @@ class GeminiLiveService : Service() {
         mutableState.value = mutableState.value.copy(phase = "Dinliyor", status = reason, remaining = 0, taskStep = "")
     }
     private fun acceptCommand(command: String) {
-        if (taskActive && !taskFinished) {
+        val now = SystemClock.elapsedRealtime()
+        lastUserInstruction = command
+        val resume = userCommand.isNotBlank() && (LiveTaskPlan.isContinuation(command) || LiveTaskPlan.isTimerInstruction(command))
+        if ((taskActive && !taskFinished) || (resume && mutableState.value.control)) {
             continuationJob?.cancel(); taskEpoch++
+            if (taskFinished || !taskActive) {
+                taskFinished = false; taskActive = true; taskCalls = 0; continuations = 0
+                plan.reopen(now)
+                if (::tools.isInitialized) tools.resetTask()
+            }
             userCommand = (userCommand + "\nKullanıcı ek talimatı: " + command).takeLast(5000)
-            plan.revise(command, SystemClock.elapsedRealtime())
+            if (plan.revise(command, now)) log("Görev zamanlayıcısı güncellendi; kalan=${plan.remaining(now)} sn")
+            idleTurns = 0; lastTurnProgress = progressSerial
             log("Görev ek kullanıcı talimatıyla güncellendi")
         } else {
             beginUserTurn(command)
-            plan.start(command, SystemClock.elapsedRealtime())
+            plan.start(command, now)
+            if (plan.deadline > 0) log("Görev zamanlayıcısı başladı; kalan=${plan.remaining(now)} sn")
         }
         renderPlan()
     }
@@ -173,21 +186,26 @@ class GeminiLiveService : Service() {
     private var taskCalls = 0
     private var continuations = 0
     private var userCommand = ""
+    private var lastUserInstruction = ""
+    private var progressSerial = 0L
+    private var lastTurnProgress = 0L
+    private var idleTurns = 0
     private fun isDeviceTask(text: String): Boolean {
         val lower = text.lowercase(java.util.Locale("tr", "TR"))
         return Regex("""(?:^|[\s,])(?:aç|gir|git|bul|ara|arat|yaz|dokun|bas|kaydır|çevir|oku|göster|seç|başlat|kapat|sil|yükle|indir|kur|güncelle|izle|oynat|çalıştır|görev|yap)(?:[\s,.!?]|$)""").containsMatchIn(lower) ||
-            listOf("açar mısın", "girer misin", "arar mısın", "yazar mısın", "yapabilir misin", "açmanı", "girmeni", "bulmanı").any { lower.contains(it) }
+            listOf("açar mısın", "girer misin", "arar mısın", "yazar mısın", "yapabilir misin", "açmanı", "girmeni", "bulmanı", "mesajlaş", "mesaj gönder", "mesaj at", "sohbet et", "konuş", "açıp", "girip", "incele", "kontrol et", "devam et", "zamanlayıcı", "bekle", "takip et").any { lower.contains(it) }
     }
     private fun beginUserTurn(command: String) {
         toolJob?.cancel()
         taskEpoch++
         taskCalls = 0
         continuations = 0
+        idleTurns = 0; progressSerial = 0; lastTurnProgress = 0
         checkpoint = ""; recentActions.clear(); continuationJob?.cancel(); clearApproval()
         taskFinished = false
         userCommand = command
         lastResponseAt = SystemClock.elapsedRealtime()
-        taskActive = mutableState.value.control && (isDeviceTask(command) || LiveTaskPlan.durationSeconds(command) != null)
+        taskActive = mutableState.value.control && (isDeviceTask(command) || LiveTaskPlan.isTimerInstruction(command))
         if (::tools.isInitialized) tools.resetTask()
     }
     private var startedAt = 0L
@@ -220,7 +238,14 @@ class GeminiLiveService : Service() {
             wakeMode = preferences.wake
             taskTimer = scope.launch {
                 while (isActive) {
-                    delay(1000)
+                    delay(200)
+                    if (wakeMode && !muted && wakeListener != null) {
+                        if (echoGuard() && !wakeSuspendedForSpeech) {
+                            wakeSuspendedForSpeech = true; wakeListener?.stop()
+                        } else if (!echoGuard() && wakeSuspendedForSpeech) {
+                            wakeSuspendedForSpeech = false; wakeListener?.start()
+                        }
+                    }
                     if (!speaking() && mutableState.value.phase == "Konuşuyor") mutableState.value = mutableState.value.copy(phase = if (taskActive) "Analiz" else "Dinliyor")
                     if (taskActive && plan.expired(SystemClock.elapsedRealtime())) {
                         stopTask("Görev süresi doldu")
@@ -317,7 +342,7 @@ class GeminiLiveService : Service() {
         Kalan süre (saniye): ${plan.remaining(SystemClock.elapsedRealtime())}
         Son araç durumları: ${recentActions.joinToString("; ")}
         Önce read_screen ile mevcut durumu doğrula. Daha önce gönderilen eylemi körlemesine tekrarlama.
-        Alternatif güvenli yolları dene. Kalan adımları tamamla, finish_task ile bildir.""".trimIndent()
+        Plan yalnızca rehberdir; 5/5 gibi tamamlanmış bir liste asıl kullanıcı hedefi sürüyorsa son değildir. extend_plan ile gerekli yeni adımları ekle. task_status ile gerçek zamanı kontrol et. Kullanıcı hedefi, son talimat ve gözlenen sonuç önceliklidir. Bekleme gerekiyorsa wait_screen kullan. Alternatif güvenli yolları dene. Sadece gerçek hedef tamamlandıysa finish_task bildir.""".trimIndent()
     private fun send(data: JSONObject): Boolean = running && socket?.send(data.toString()) == true
     private fun clearApproval() {
         approvalTimer?.cancel(); approvalTimer = null
@@ -366,27 +391,28 @@ class GeminiLiveService : Service() {
         }
     }
     private fun sendPrompt(prompt: String) {
-        if (!ready || prompt.isBlank()) return
+        if (!running || prompt.isBlank()) return
         val value = prompt.trim().take(4000)
         if (mutableState.value.approval.isNotBlank()) {
             LiveActionPolicy.decision(value)?.let { resolveApproval(it); return }
             clearApproval()
             log("Bekleyen onay yeni kullanıcı talimatıyla iptal edildi")
         }
-        if (value.lowercase() in setOf("dur", "durdur", "iptal", "görevi iptal et", "görevi durdur")) { stopTask("Görev iptal edildi"); return }
+        if (stopWords(value)) { stopTask("Görev iptal edildi"); return }
         drainPlayback()
         voiceBuffer = ""
         acceptCommand(value)
         mutableState.value = mutableState.value.copy(userText = value, assistantText = "", phase = "Düşünüyor", status = if (taskActive) "Görev başlatılıyor…" else "Gemini düşünüyor…")
         newTurn = false
-        if (!send(LiveProtocol.text(value))) reconnect("Kullanıcı komutu gönderilemedi")
+        if (!ready) { resumePending = true; return }
+        if (!send(LiveProtocol.text(if (taskActive) continuationText() else value))) reconnect("Kullanıcı komutu gönderilemedi")
     }
     private fun toggleMic() {
         if (!running) return
         muted = !muted
         mutableState.value = mutableState.value.copy(mic = !muted)
         if (wakeMode) {
-            if (muted) wakeListener?.stop() else if (wakeListener?.start() != true) mutableState.value = mutableState.value.copy(status = "Cihaz içi konuşma tanıma kullanılamıyor")
+            if (muted) { wakeListener?.stop(); wakeSuspendedForSpeech = false } else if (echoGuard()) { wakeSuspendedForSpeech = true } else if (wakeListener?.start() != true) mutableState.value = mutableState.value.copy(status = "Cihaz içi konuşma tanıma kullanılamıyor")
         }
         if (muted && ready) send(json("realtimeInput" to json("audioStreamEnd" to true)))
     }
@@ -398,6 +424,7 @@ class GeminiLiveService : Service() {
     }
     private fun drainPlayback() {
         speechUntil = 0L
+        echoGuardUntil = SystemClock.elapsedRealtime() + 300L
         while (audioQueue.tryReceive().isSuccess) { }
         runCatching { playback?.pause(); playback?.flush(); playback?.play() }
     }
@@ -457,7 +484,7 @@ class GeminiLiveService : Service() {
             }
             val transcription = content.optJSONObject("inputTranscription")
             val input = transcription?.optString("text").orEmpty()
-            if (!wakeMode && !muted && input.isNotBlank() && !approvalResolving) {
+            if (!wakeMode && !muted && input.isNotBlank() && !approvalResolving && (!echoGuard() || voiceBuffer.isNotBlank())) {
                 lastVoiceAt = SystemClock.elapsedRealtime()
                 if (mutableState.value.approval.isNotBlank()) {
                     if (approvalArmed && !speaking() && SystemClock.elapsedRealtime() >= approvalArmAt) approvalVoice = (approvalVoice + input).takeLast(200)
@@ -503,6 +530,12 @@ class GeminiLiveService : Service() {
                     }
                 } else if (taskActive && !taskFinished && (plan.deadline > 0 || continuations < 240) && taskCalls < 3600 && mutableState.value.control) {
                     val epoch = taskEpoch
+                    if (progressSerial == lastTurnProgress) idleTurns++ else idleTurns = 0
+                    lastTurnProgress = progressSerial
+                    if (idleTurns >= 14 && plan.deadline == 0L) {
+                        stopTask("İlerleme doğrulanamadı; plan korundu. Devam et diyebilirsin.")
+                        return
+                    }
                     continuations++
                     if (!speaking() && SystemClock.elapsedRealtime() >= wakeArmedUntil) mutableState.value = mutableState.value.copy(phase = "Düşünüyor", status = "Görev sürüyor • ${plan.index}/${plan.steps.size}")
                     continuationJob?.cancel()
@@ -511,7 +544,7 @@ class GeminiLiveService : Service() {
                         delay(if (plan.deadline > 0 && plan.index >= plan.steps.size) 3000 else 350)
                         if (running && ready && taskEpoch == epoch && taskActive && !taskFinished) {
                             mutableState.value = mutableState.value.copy(phase = "Düşünüyor", status = "Görev sürüyor")
-                            send(LiveProtocol.text(continuationText()))
+                            send(LiveProtocol.text(continuationText() + if (idleTurns >= 4) "\\nİlerleme yok: aynı eylemi tekrar etme; farklı bir güvenli yöntem, uygulama araması veya yeniden planlama kullan." else ""))
                         }
                     }
                 } else {
@@ -520,7 +553,7 @@ class GeminiLiveService : Service() {
                     taskActive = false
                     if (hitLimit) { taskFinished = true; renderPlan() }
                     newTurn = true
-                    mutableState.value = mutableState.value.copy(phase = if (speaking()) "Konuşuyor" else "Dinliyor", status = if (hitLimit) "Görev sınırına ulaştı • yeni komut bekleniyor" else if (taskFinished) "Görev sonlandı • Dinliyor" else "Canlı • Dinliyor")
+                    mutableState.value = mutableState.value.copy(phase = if (speaking()) "Konuşuyor" else "Dinliyor", status = if (hitLimit) "Görev sınırına ulaştı • yeni komut bekleniyor" else if (taskFinished) mutableState.value.status else "Canlı • Dinliyor")
                 }
             }
         }
@@ -552,7 +585,8 @@ class GeminiLiveService : Service() {
                                 val status = args.optString("status")
                                 if (status !in setOf("completed", "blocked")) json("ok" to false, "error" to "Durum geçersiz.")
                                 else if (status == "completed" && plan.deadline > 0 && !plan.expired(SystemClock.elapsedRealtime())) json("ok" to false, "error" to "Süreli görev henüz bitmedi.", "remaining" to plan.remaining(SystemClock.elapsedRealtime()))
-                                else if (status == "blocked" && taskActive && plan.failures < 3) json("ok" to false, "error" to "Henüz gerçek engel doğrulanmadı. read_screen ve alternatif güvenli yol dene; kullanıcı iptal etmedikçe görevi sürdür.")
+                                else if (status == "blocked" && taskActive && plan.failures < 5 && idleTurns < 8) json("ok" to false, "error" to "Henüz gerçek engel doğrulanmadı. read_screen ve alternatif güvenli yol dene; kullanıcı iptal etmedikçe görevi sürdür.")
+                                else if (status == "completed" && args.optString("summary").isBlank()) json("ok" to false, "error" to "Gözlenen gerçek hedef sonucunu bildir.")
                                 else if (status == "completed" && plan.index < plan.steps.size) json("ok" to false, "error" to "Planın kalan adımlarını doğrula.")
                                 else if (status == "completed" && taskCalls == 0 && taskActive) json("ok" to false, "error" to "Henüz hiçbir cihaz aracı kullanılmadı; önce görevi gerçekten uygula.")
                                 else {
@@ -571,20 +605,34 @@ class GeminiLiveService : Service() {
                                 plan.replace(args.optString("steps")); renderPlan()
                                 json("ok" to plan.steps.isNotEmpty(), "plan" to plan.description())
                             }
+                            name == "extend_plan" -> {
+                                taskActive = true; plan.extend(args.optString("steps")); renderPlan()
+                                json("ok" to true, "completed" to plan.index, "total" to plan.steps.size, "plan" to plan.description())
+                            }
+                            name == "task_timer" -> {
+                                val requested = LiveTaskPlan.durationSeconds(lastUserInstruction)
+                                if (!LiveTaskPlan.isTimerInstruction(lastUserInstruction) || requested != args.optLong("seconds"))
+                                    json("ok" to false, "error" to "Süreyi yalnızca kullanıcının son açık süre talimatı belirler.", "remaining" to plan.remaining(SystemClock.elapsedRealtime()))
+                                else json("ok" to plan.deadline > 0, "remaining" to plan.remaining(SystemClock.elapsedRealtime()), "status" to "Yerel zamanlayıcı kullanıcı talimatından kuruldu; yeniden başlatılmadı.")
+                            }
+                            name == "wait_screen" -> {
+                                delay(args.optLong("duration_ms", 1000L).coerceIn(250L, 5000L))
+                                if (taskEpoch != requestEpoch) json("ok" to false, "error" to "Yeni komut öncelikli.")
+                                else tools.execute("read_screen", JSONObject())
+                            }
                             name == "advance_step" -> {
                                 val ok = plan.advance(args.optString("evidence")); renderPlan()
-                                if (ok) log("Plan doğrulandı: ${plan.index}/${plan.steps.size}")
+                                if (ok) { progressSerial++; log("Plan doğrulandı: ${plan.index}/${plan.steps.size}") }
                                 json("ok" to ok, "completed" to plan.index, "total" to plan.steps.size, "plan" to plan.description())
                             }
-                            name == "task_status" -> json("ok" to true, "plan" to plan.description(), "remaining" to plan.remaining(SystemClock.elapsedRealtime()))
+                            name == "task_status" -> json("ok" to true, "plan" to plan.description(), "remaining" to plan.remaining(SystemClock.elapsedRealtime()), "timer_set" to (plan.deadline > 0), "completed" to plan.index, "total" to plan.steps.size, "active" to taskActive, "control" to mutableState.value.control, "mic" to !muted)
                             name == "checkpoint" -> {
                                 checkpoint = args.optString("progress").take(1800)
                                 json("ok" to true)
                             }
-                            plan.steps.isEmpty() && name !in setOf("read_screen", "list_apps") ->
-                                json("ok" to false, "error" to "Önce plan_task ile görev listesi oluştur, ardından eyleme geç.")
                             else -> {
                                 taskActive = true
+                                if (plan.steps.isEmpty() && name !in setOf("read_screen", "list_apps")) { plan.extend("Kullanıcı hedefini uygula ve doğrula"); renderPlan() }
                                 taskCalls++
                                 if (name !in setOf("read_screen", "list_apps")) {
                                     recentActions.addLast("$name: başlatıldı; sonucu ekrandan kontrol et")
@@ -597,12 +645,15 @@ class GeminiLiveService : Service() {
                     }
                     catch (e: CancellationException) { throw e }
                     catch (_: Exception) { json("ok" to false, "error" to "Cihaz işlemi başarısız") }
-                    if (name !in setOf("plan_task", "advance_step", "task_status", "checkpoint", "finish_task", "read_screen", "list_apps")) {
+                    if (taskEpoch == requestEpoch && name !in setOf("plan_task", "extend_plan", "task_timer", "wait_screen", "advance_step", "task_status", "checkpoint", "finish_task", "read_screen", "list_apps")) {
                         if (!result.optBoolean("confirmation_required")) plan.result(result.optBoolean("ok"))
+                        if (!result.optBoolean("already_open") && (result.optBoolean("screen_changed") || result.optBoolean("verified"))) progressSerial++
                         if (plan.failures >= 2) result.put("recovery", "Ekranı yeniden oku, plan_task ile alternatif kalan adımları oluştur; gerekirse genel teknik web_research kullan.")
                         result.put("remaining_seconds", plan.remaining(SystemClock.elapsedRealtime()))
                     }
-                    if (result.optBoolean("confirmation_required") && result.has("confirmation_text")) showApproval(result.optString("confirmation_text"))
+                    if (result.optBoolean("confirmation_required") && result.has("confirmation_text")) {
+                        if (taskEpoch == requestEpoch) showApproval(result.optString("confirmation_text")) else tools.cancelApproval()
+                    }
                     if (name !in setOf("read_screen", "list_apps", "checkpoint", "finish_task")) {
                         recentActions.addLast("$name: ok=${result.optBoolean("ok")}, dispatched=${result.optBoolean("dispatched")}")
                         while (recentActions.size > 16) recentActions.removeFirst()
@@ -643,7 +694,7 @@ class GeminiLiveService : Service() {
         }
         if (rec == null) {
             wakeListener = LiveWakeListener(this, { alternatives ->
-                if (!muted && ready) {
+                if (!muted && ready && !echoGuard()) {
                     val named = alternatives.mapNotNull { LivePreferences.command(it, preferences.name) }
                     val command = named.firstOrNull { it.isNotBlank() }
                     if (command != null) { wakeArmedUntil = 0; sendPrompt(command) }
@@ -667,7 +718,7 @@ class GeminiLiveService : Service() {
                 while (isActive && running) {
                     val n = rec.read(buffer, 0, buffer.size)
                     if (n < 0) throw IllegalStateException("audio")
-                    if (n > 0 && !muted && ready && (socket?.queueSize() ?: 0) < 300000) {
+                    if (n > 0 && !muted && ready && !echoGuard() && (socket?.queueSize() ?: 0) < 300000) {
                         send(LiveProtocol.media("audio", "audio/pcm;rate=16000", Base64.encodeToString(buffer, 0, n, Base64.NO_WRAP)))
                     }
                 }

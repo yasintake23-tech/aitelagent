@@ -19,7 +19,7 @@ class LiveProtocolTest {
         assertTrue(setup.has("outputAudioTranscription"))
         val defs = setup.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations")
         val names = (0 until defs.length()).map { defs.getJSONObject(it).getString("name") }.toSet()
-        assertEquals(setOf("read_screen", "click_node", "type_text", "navigate", "open_app", "list_apps", "submit_search", "finish_task", "checkpoint", "tap_at", "swipe_at", "long_press_node", "long_press_at", "plan_task", "advance_step", "task_status", "web_research"), names)
+        assertEquals(setOf("read_screen", "click_node", "type_text", "navigate", "open_app", "list_apps", "submit_search", "finish_task", "checkpoint", "tap_at", "swipe_at", "long_press_node", "long_press_at", "plan_task", "extend_plan", "task_timer", "wait_screen", "advance_step", "task_status", "web_research"), names)
     }
     @Test fun timedPlanAndFollowup() {
         val plan = LiveTaskPlan()
@@ -73,6 +73,37 @@ class LiveProtocolTest {
         assertNotNull(LiveActionPolicy.approvalKind("com.whatsapp", "Send message"))
         assertNotNull(LiveActionPolicy.approvalKind("com.whatsapp.w4b", "Mesaj gönder"))
         assertNull(LiveActionPolicy.approvalKind("com.whatsapp", "Mesajı sil"))
+    }
+    @Test fun planCanGrowAfterCompletionAndResume() {
+        val plan = LiveTaskPlan()
+        plan.start("10 dk boyunca mesajlaş", 1000L)
+        plan.replace("Uygulamayı aç\nSohbeti bul")
+        assertTrue(plan.advance("Uygulama açık"))
+        assertTrue(plan.advance("Sohbet açık"))
+        plan.extend("Yeni mesajları kontrol et\nSohbeti sürdür")
+        assertEquals(2, plan.index)
+        assertEquals(4, plan.steps.size)
+        assertTrue(plan.revise("5 dk daha devam et", 2000L))
+        assertEquals(901000L, plan.deadline)
+        assertEquals(899L, plan.remaining(2000L))
+        plan.reopen(902000L)
+        assertEquals(0L, plan.deadline)
+        assertEquals(2, plan.index)
+        assertTrue(LiveTaskPlan.isContinuation("kaldığın yerden devam et"))
+        assertFalse(LiveTaskPlan.isTimerInstruction("2 dk uzunluğundaki videoyu bul"))
+        assertTrue(LiveTaskPlan.isTimerInstruction("10 dk bunu yap"))
+        assertTrue(LiveTaskPlan.isTimerInstruction("5 dakika"))
+    }
+    @Test fun completedHistoryDoesNotLimitPlanGrowth() {
+        val plan = LiveTaskPlan()
+        plan.start("çalış", 0L)
+        repeat(40) { i ->
+            plan.extend("Adım $i")
+            assertTrue(plan.advance("Doğrulandı $i"))
+        }
+        plan.replace("Sonraki yeni adım")
+        assertEquals(40, plan.index)
+        assertEquals(41, plan.steps.size)
     }
     @Test fun scopedApprovals() {
         assertNotNull(LiveActionPolicy.approvalKind("com.sec.android.gallery3d", "Sil"))

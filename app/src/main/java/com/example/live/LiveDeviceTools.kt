@@ -163,7 +163,7 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
         return l.isNotBlank() && listOf("send", "gönder", "sil", "delete", "pay", "satın", "purchase", "confirm", "onay", "install", "yükle", "izin ver", "allow", "share", "paylaş", "call", "telefon et", "transfer", "subscribe", "abone", "reset", "sıfırla", "trash", "remove", "uninstall", "kaldır", "güncelle", "update", "çöp kutusuna taşı").none { l == it || l.startsWith("$it ") }
     }
     suspend fun execute(name: String, args: JSONObject): JSONObject = withContext(Dispatchers.Main) {
-        if (!enabled()) return@withContext blocked("Ekran paylaşımı ve cihaz kontrolü açık değil.")
+        if (!enabled()) return@withContext blocked("Cihaz oturumu hazır değil, kapalı, kilitli veya görev süresi doldu; durumunu task_status ile kontrol et.")
         val svc = AiDeviceAccessibilityService.instance ?: return@withContext blocked("Erişilebilirlik izni kapalı.")
         if (pending != null) return@withContext blocked("Kullanıcı onayı bekleniyor.")
         if (name == "read_screen") {
@@ -178,7 +178,7 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
         })
         if (steps >= 3600) return@withContext blocked("Görev eylem sınırına ulaştı; finish_task ile sonucu bildir.")
         val before = svc.inspectCurrentScreen()
-        val leavingScreen = name == "navigate" && args.optString("direction") in setOf("home", "back")
+        val leavingScreen = name == "open_app" || (name == "navigate" && args.optString("direction") in setOf("home", "back"))
         if (sensitive(before) && !leavingScreen) return@withContext blocked("Hassas ekran: işlemi kullanıcı yapmalı.")
         val beforeFp = fingerprint(before)
         if (name !in setOf("open_app", "web_research") && !leavingScreen) {
@@ -322,9 +322,10 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
                 expectedPackage = pkg
                 if (pkg == context.packageName || listOf("bank", "wallet", "authenticator", "password").any { pkg.contains(it, true) })
                     return@withContext blocked("Bu uygulamayı kullanıcı açmalı.")
+                if (before.packageName == pkg && before.nodeCount > 0) return@withContext json("ok" to true, "verified" to true, "already_open" to true, "screen" to summary(before), "status" to "Hedef uygulama zaten açık. Uygulamayı tekrar açma; mevcut ekrandan ilerle.")
                 runCatching {
-                    svc.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-                        .setClassName(pkg, match.activityInfo.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    val intent = pm.getLaunchIntentForPackage(pkg) ?: Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClassName(pkg, match.activityInfo.name)
+                    svc.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     true
                 }.getOrDefault(false)
             }
@@ -335,10 +336,13 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
         delay(if (name in setOf("open_app", "web_research")) 450 else 220)
         svc.awaitScreenSettled(if (name in setOf("open_app", "web_research")) 3000 else 1600, 260)
         if (frameAt() <= lastGestureAt) withTimeoutOrNull(1500) { while (frameAt() <= lastGestureAt) delay(80) }
-        val after = svc.inspectCurrentScreen()
+        var after = svc.inspectCurrentScreen()
+        if (name == "open_app" && expectedPackage != null && after.packageName != expectedPackage) {
+            withTimeoutOrNull(3000) { while (after.packageName != expectedPackage || after.nodeCount == 0) { delay(250); after = svc.inspectCurrentScreen() } }
+        }
         val changed = after.nodeCount > 0 && (fingerprint(after) != beforeFp ||
             before.clickableNodes.map { it.bounds } != after.clickableNodes.map { it.bounds })
-        val verified = if (name == "open_app") after.packageName == expectedPackage else if (name == "type_text") after.editableNodes.any { it.text == args.optString("text") } ||
+        val verified = if (name == "open_app") after.packageName == expectedPackage && after.nodeCount > 0 else if (name == "type_text") after.editableNodes.any { it.text == args.optString("text") } ||
             after.texts.any { it == args.optString("text") } else changed
         failures = if (verified) 0 else failures + 1
         observation = null
