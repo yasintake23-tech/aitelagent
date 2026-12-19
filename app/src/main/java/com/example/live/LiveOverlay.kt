@@ -110,7 +110,7 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         panel.post { measureBounds() }
     }
     fun update(state: LiveUiState) {
-        status.text = if (state.approval.isNotBlank()) "Onaylıyor musunuz?" else state.phase
+        status.text = if (state.status.contains("seni dinliyor •")) "Seni dinliyorum" else if (state.approval.isNotBlank()) "Onaylıyor musunuz?" else state.phase
         approvalText.text = state.approval
         val desiredWidth = dp(if (state.approval.isNotBlank()) 230 else 112)
         if (params.width != desiredWidth) { params.width = desiredWidth; if (shown) runCatching { wm.updateViewLayout(panel, params) } }

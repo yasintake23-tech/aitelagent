@@ -14,6 +14,21 @@ internal class LivePreferences(context: Context) {
         private fun normalized(value: String): String =
             java.text.Normalizer.normalize(value.lowercase(java.util.Locale.ROOT), java.text.Normalizer.Form.NFD)
                 .replace(Regex("\\p{M}+"), "").replace('ı', 'i')
+        /** Exact standalone name anywhere, including multi-word or split recognition. */
+        fun heardName(text: String, name: String): Boolean {
+            val token = Regex("[\\p{L}\\p{N}]+")
+            val expected = normalized(token.findAll(name).joinToString("") { it.value })
+            if (expected.isBlank()) return false
+            val words = token.findAll(text).map { normalized(it.value) }.toList()
+            val maxWords = token.findAll(name).count() + 1
+            return words.indices.any { start ->
+                (1..minOf(maxWords, words.size - start)).any { count ->
+                    words.subList(start, start + count).joinToString("") == expected
+                }
+            }
+        }
+        fun addressedCommand(text: String, name: String): String? =
+            command(text, name) ?: command(text.replaceFirst(Regex("(?i)^\\s*(hey|alo|ey|şimdi|lütfen)[\\s,]+"), ""), name)
         fun command(text: String, name: String): String? {
             val words = Regex("[\\p{L}\\p{N}]+").findAll(text).toList()
             val expected = normalized(name).replace(Regex("[^\\p{L}\\p{N}]"), "")

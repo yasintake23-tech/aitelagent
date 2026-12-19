@@ -7,9 +7,10 @@ internal class LiveTaskPlan {
     var index = 0; private set
     var evidence = ""; private set
     var failures = 0; private set
+    var lastObservation = ""; private set
     var deadline = 0L; private set
     fun start(command: String, now: Long) {
-        steps = emptyList(); index = 0; evidence = ""; failures = 0
+        steps = emptyList(); index = 0; evidence = ""; failures = 0; lastObservation = ""
         deadline = if (isTimerInstruction(command)) durationSeconds(command)?.let { now + it * 1000L } ?: 0L else 0L
     }
     fun revise(command: String, now: Long): Boolean {
@@ -38,13 +39,22 @@ internal class LiveTaskPlan {
     }
     fun advance(proof: String): Boolean {
         if (proof.isBlank() || index >= steps.size) return false
-        evidence = proof.take(1000); index++; failures = 0
+        evidence = proof.take(1000); index++; failures = 0; lastObservation = "Adım doğrulandı"
         return true
+    }
+    fun observe(action: String, ok: Boolean, verified: Boolean, pending: Boolean = false) {
+        lastObservation = when {
+            pending -> "Onay bekleniyor"
+            !ok -> "Eylem yeniden inceleniyor"
+            verified -> "Ekran doğrulandı"
+            else -> "Sonuç kontrol ediliyor"
+        }
+        if (action == "read_screen" && ok) lastObservation = "Ekran okundu"
     }
     fun result(ok: Boolean) { failures = if (ok) 0 else failures + 1 }
     fun remaining(now: Long): Long = if (deadline == 0L) 0 else ((deadline - now + 999) / 1000).coerceAtLeast(0)
     fun expired(now: Long) = deadline > 0 && now >= deadline
-    fun description() = "Plan: " + steps.withIndex().drop((index - 12).coerceAtLeast(0)).take(48).joinToString("; ") { (i, step) -> "${if (i < index) "[tamam]" else "[bekliyor]"} $step" } + "; Kanıt: $evidence; Hata: $failures"
+    fun description() = "Plan: " + steps.withIndex().drop((index - 12).coerceAtLeast(0)).take(48).joinToString("; ") { (i, step) -> "${if (i < index) "[tamam]" else "[bekliyor]"} $step" } + "; Kanıt: $evidence; Son gözlem: $lastObservation; Hata: $failures"
     companion object {
         fun isContinuation(command: String): Boolean {
             val t = command.lowercase(Locale("tr", "TR")).trim()

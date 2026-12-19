@@ -11,7 +11,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 
 /** On-device speech recognition; no audio is forwarded to Gemini in wake mode. */
-internal class LiveWakeListener(private val context: Context, private val onText: (List<String>) -> Unit, private val onError: () -> Unit) {
+internal class LiveWakeListener(private val context: Context, private val onText: (List<String>) -> Unit, private val onPartial: (List<String>) -> Unit, private val onError: () -> Unit) {
     private val handler = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
     private var active = false
@@ -23,6 +23,7 @@ internal class LiveWakeListener(private val context: Context, private val onText
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "tr-TR")
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
         }) }.onFailure { onError(); stop() }
     }
     private fun again(delay: Long = 250) { handler.removeCallbacks(restart); if (active) handler.postDelayed(restart, delay) }
@@ -44,7 +45,9 @@ internal class LiveWakeListener(private val context: Context, private val onText
                         if (active) results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.takeIf { it.isNotEmpty() }?.let(onText)
                         again()
                     }
-                    override fun onPartialResults(partialResults: Bundle?) {}
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        if (active) partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.takeIf { it.isNotEmpty() }?.let(onPartial)
+                    }
                     override fun onEvent(eventType: Int, params: Bundle?) {}
                 })
             }

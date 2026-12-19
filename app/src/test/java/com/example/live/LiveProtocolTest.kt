@@ -74,6 +74,28 @@ class LiveProtocolTest {
         assertNotNull(LiveActionPolicy.approvalKind("com.whatsapp.w4b", "Mesaj gönder"))
         assertNull(LiveActionPolicy.approvalKind("com.whatsapp", "Mesajı sil"))
     }
+    @Test fun customWakeNameMatchesWholeWordsAndPreambles() {
+        assertTrue(LivePreferences.heardName("hey Jarvis", "Jarvis"))
+        assertTrue(LivePreferences.heardName("Jar vis", "Jarvis"))
+        assertTrue(LivePreferences.heardName("merhaba ışık", "Işık"))
+        assertFalse(LivePreferences.heardName("alın", "Ali"))
+        assertFalse(LivePreferences.heardName("Jarvisli", "Jarvis"))
+        assertEquals("devam et", LivePreferences.addressedCommand("hey Jarvis devam et", "Jarvis"))
+        assertEquals("aç", LivePreferences.addressedCommand("şimdi Jarvis aç", "Jarvis"))
+    }
+    @Test fun observingActionsDoesNotInventCompletedSteps() {
+        val plan = LiveTaskPlan()
+        plan.start("çalış", 0L)
+        plan.replace("Uygulamayı aç\nHedefi bul")
+        plan.observe("tap", true, true)
+        assertEquals(0, plan.index)
+        assertEquals("Ekran doğrulandı", plan.lastObservation)
+        assertTrue(plan.advance("Uygulama açık"))
+        assertEquals(1, plan.index)
+        plan.observe("read_screen", true, false)
+        assertEquals("Ekran okundu", plan.lastObservation)
+        assertEquals(1, plan.index)
+    }
     @Test fun planCanGrowAfterCompletionAndResume() {
         val plan = LiveTaskPlan()
         plan.start("10 dk boyunca mesajlaş", 1000L)
