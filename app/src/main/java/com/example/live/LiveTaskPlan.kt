@@ -42,6 +42,23 @@ internal class LiveTaskPlan {
         evidence = proof.take(1000); index++; failures = 0; lastObservation = "Adım doğrulandı"
         return true
     }
+    /** A locally verified interrupt is a new completed step, not completion of an unrelated pending item. */
+    fun recordVerifiedStep(step: String, proof: String): Boolean {
+        if (step.isBlank() || proof.isBlank()) return false
+        steps = steps.take(index) + step.take(160) + steps.drop(index)
+        return advance(proof)
+    }
+    /** Final goal evidence reconciles the remaining plan without claiming every obsolete substep occurred. */
+    fun completeGoal(proof: String): Boolean {
+        if (proof.isBlank()) return false
+        if (steps.isEmpty()) steps = listOf("Kullanıcı hedefini uygula ve doğrula")
+        if (index == steps.size) {
+            evidence = proof.take(1000); lastObservation = "Görev doğrulandı"; failures = 0
+            return true
+        }
+        if (steps.size - index > 1) steps = steps.take(index) + "Kalan hedefin doğrulanan sonucu"
+        return advance(proof)
+    }
     fun observe(action: String, ok: Boolean, verified: Boolean, pending: Boolean = false) {
         lastObservation = when {
             pending -> "Onay bekleniyor"

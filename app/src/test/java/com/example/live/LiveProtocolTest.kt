@@ -96,6 +96,25 @@ class LiveProtocolTest {
         assertEquals("Ekran okundu", plan.lastObservation)
         assertEquals(1, plan.index)
     }
+    @Test fun verifiedSingleStepAndFinalReconciliation() {
+        val plan = LiveTaskPlan()
+        plan.start("Ana ekrana dön", 0L)
+        plan.replace("Ana ekrana dön")
+        assertFalse(plan.completeGoal(""))
+        assertEquals(0, plan.index)
+        assertTrue(plan.completeGoal("Ana ekran görüntülendi"))
+        assertEquals(1, plan.index)
+        assertEquals(1, plan.steps.size)
+        assertTrue(plan.completeGoal("Ana ekran hâlâ açık"))
+        assertEquals(1, plan.index)
+        plan.extend("Sohbeti bul\nMesajı oku")
+        assertTrue(plan.recordVerifiedStep("Geri git", "Önceki ekran görüldü"))
+        assertEquals(2, plan.index)
+        assertEquals("Sohbeti bul", plan.steps[2])
+        assertTrue(plan.completeGoal("Kalan hedef ekranda doğrulandı"))
+        assertEquals(plan.steps.size, plan.index)
+        assertEquals(3, plan.index)
+    }
     @Test fun planCanGrowAfterCompletionAndResume() {
         val plan = LiveTaskPlan()
         plan.start("10 dk boyunca mesajlaş", 1000L)
