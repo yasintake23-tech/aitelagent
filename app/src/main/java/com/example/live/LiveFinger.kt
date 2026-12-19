@@ -3,7 +3,6 @@ package com.example.live
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PathMeasure
@@ -32,7 +31,24 @@ internal object LiveFinger {
                 paint.color = 0x55419EFF
                 canvas.drawCircle(x, y, 19*density, paint)
                 paint.color = 0xFF51ACFF.toInt()
-                canvas.drawCircle(x, y, 7*density, paint)
+                canvas.drawCircle(x, y, 5*density, paint)
+                // The fingertip is the touch coordinate; the palm trails it.
+                canvas.save()
+                canvas.translate(x, y)
+                canvas.scale(density, density)
+                val hand = Path().apply {
+                    moveTo(-3f, 3f); quadTo(-3f, -1f, 0f, -1f)
+                    quadTo(3f, -1f, 3f, 3f); lineTo(3f, 13f)
+                    quadTo(7f, 10f, 9f, 15f); quadTo(13f, 12f, 15f, 17f)
+                    quadTo(19f, 15f, 20f, 20f); lineTo(19f, 29f)
+                    quadTo(17f, 34f, 10f, 34f); lineTo(5f, 34f)
+                    quadTo(1f, 31f, -2f, 27f); lineTo(-8f, 19f)
+                    quadTo(-10f, 15f, -6f, 15f); lineTo(-3f, 18f); close()
+                }
+                paint.color = 0xCC319DFF.toInt(); canvas.drawPath(hand, paint)
+                paint.color = 0xFFE5F3FF.toInt(); paint.style = Paint.Style.STROKE; paint.strokeWidth = 1.2f
+                canvas.drawPath(hand, paint); paint.style = Paint.Style.FILL
+                canvas.restore()
                 paint.strokeWidth = 2*density; paint.style = Paint.Style.STROKE
                 canvas.drawCircle(x, y, 13*density, paint)
                 paint.style = Paint.Style.FILL

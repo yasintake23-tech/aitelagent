@@ -206,7 +206,7 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
                         return@withContext blocked("Hassas alan.")
                 }
                 gesture(svc, Path().apply { moveTo(start.first, start.second)
-                    if (name == "swipe_at") lineTo(end.first, end.second) }, when (name) { "tap_at" -> 80L; "long_press_at" -> 650L; else -> args.optLong("duration_ms", 400L).coerceIn(150L, 1800L) })
+                    if (name == "swipe_at") lineTo(end.first, end.second) else lineTo(start.first + .01f, start.second) }, when (name) { "tap_at" -> 80L; "long_press_at" -> 650L; else -> args.optLong("duration_ms", 400L).coerceIn(150L, 1800L) })
             }
             "click_node", "long_press_node" -> {
                 val i = args.optInt("node_id", -1)
@@ -232,7 +232,7 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
                         gesture(svc, Path().apply { moveTo(node.bounds.centerX().toFloat(), node.bounds.centerY().toFloat()) }, 650L)
                     else false
                 } else if (native.isClickable) native.performAction(AccessibilityNodeInfo.ACTION_CLICK).also { ok ->
-                    if (ok) LiveFinger.show(svc, Path().apply { moveTo(node.bounds.centerX().toFloat(), node.bounds.centerY().toFloat()) }, 100)
+                    if (ok) LiveFinger.show(svc, Path().apply { moveTo(node.bounds.centerX().toFloat(), node.bounds.centerY().toFloat()); lineTo(node.bounds.centerX().toFloat()+.01f, node.bounds.centerY().toFloat()) }, 100)
                 }
                 else {
                     val parent = native.parent
