@@ -5,8 +5,8 @@ import android.content.Context
 internal class LivePreferences(context: Context) {
     private val prefs = context.getSharedPreferences("live_settings", Context.MODE_PRIVATE)
     var name: String
-        get() = prefs.getString("name", "Lumina") ?: "Lumina"
-        set(value) { prefs.edit().putString("name", value.trim().take(32).ifBlank { "Lumina" }).apply() }
+        get() = prefs.getString("name", "Erneys") ?: "Erneys"
+        set(value) { prefs.edit().putString("name", value.trim().take(32).ifBlank { "Erneys" }).apply() }
     var wake: Boolean
         get() = prefs.getBoolean("wake", false)
         set(value) { prefs.edit().putBoolean("wake", value).apply() }

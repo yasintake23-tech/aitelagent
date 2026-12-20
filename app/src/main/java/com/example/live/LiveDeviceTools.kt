@@ -162,7 +162,7 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
             "display_width_px" to size.first, "display_height_px" to size.second,
             "frame_age_ms" to (if (frameAt() > 0L) SystemClock.elapsedRealtime() - frameAt() else -1L),
             "own_screen" to (s.packageName == context.packageName),
-            "texts" to JSONArray(if (s.packageName == context.packageName) listOf("Lumina açık. open_app ile uygulama aç veya navigate home kullan.") else s.texts.take(35).map { it.take(160) }),
+            "texts" to JSONArray(if (s.packageName == context.packageName) listOf("Erneys Asistan açık. open_app ile uygulama aç veya navigate home kullan.") else s.texts.take(35).map { it.take(160) }),
             "nodes" to JSONArray().apply {
                 if (s.packageName != context.packageName) nodes(s).forEachIndexed { i, n ->
                     put(json("id" to i, "label" to label(n).take(160), "clickable" to n.isClickable,
@@ -258,7 +258,7 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
             if (old == null || SystemClock.elapsedRealtime() - (known?.time ?: 0L) > 30000 ||
                 old.packageName != before.packageName || old.activityName != before.activityName)
                 return@withContext blocked("Ekran değişti veya kimlik geçersiz. read_screen çağır.")
-            if (before.packageName == context.packageName) return@withContext blocked("Lumina ayarları otomatik değiştirilemez.")
+            if (before.packageName == context.packageName) return@withContext blocked("Erneys Asistan ayarları otomatik değiştirilemez.")
         }
         if (!enabled()) return@withContext blocked("Kontrol kapatıldı.")
         steps++

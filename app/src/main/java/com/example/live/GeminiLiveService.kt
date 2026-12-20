@@ -466,7 +466,7 @@ class GeminiLiveService : Service() {
         try {
             val notificationManager = getSystemService(NotificationManager::class.java)
             if (Build.VERSION.SDK_INT >= 26) notificationManager.createNotificationChannel(
-                NotificationChannel("lumina_live", "Lumina canlı oturum", NotificationManager.IMPORTANCE_LOW))
+                NotificationChannel("lumina_live", "Erneys Asistan canlı oturum", NotificationManager.IMPORTANCE_LOW))
             val lens=intent.getIntExtra("lens",0)
             guarded=intent.getBooleanExtra(EXTRA_CONTROL,false) && getSharedPreferences("vision",MODE_PRIVATE).getBoolean("guard",false)
             check(!guarded || lens==1)
@@ -579,7 +579,7 @@ class GeminiLiveService : Service() {
         val flag = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         return NotificationCompat.Builder(this, "lumina_live")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("Lumina · Gemini Live")
+            .setContentTitle("Erneys Asistan · Gemini Live")
             .setContentText(if (sharing) "Mikrofon ve ekran paylaşımı açık" else "Canlı mikrofon oturumu")
             .setOngoing(true).setContentIntent(PendingIntent.getActivity(this, 1, Intent(this, MainActivity::class.java), flag))
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Durdur",

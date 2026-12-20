@@ -43,7 +43,7 @@ internal fun FirstBoot(defaultName: String, done: (String, Boolean) -> Unit) {
     val ctx = LocalContext.current
     var stage by rememberSaveable { mutableStateOf(if (Build.VERSION.SDK_INT >= 33) 0 else 1) }
     var sound by rememberSaveable { mutableStateOf(true) }
-    var name by rememberSaveable { mutableStateOf(if (defaultName == "Lumina") "" else defaultName) }
+    var name by rememberSaveable { mutableStateOf(if (defaultName == "Erneys") "" else defaultName) }
     var scanEnabled by rememberSaveable { mutableStateOf(false) }
     val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (stage == 2) scanEnabled = granted; stage++ }
     val settings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { stage = 4 }
@@ -80,7 +80,7 @@ internal fun FirstBoot(defaultName: String, done: (String, Boolean) -> Unit) {
                 }
             }
             val titles = listOf("Bildirimler","Mikrofon","Yüz taramasına izin ver","Erişilebilirlik servisi")
-            val notes = listOf("Canlı oturumun durumunu gösterir.","Sesli komutlarını duymamı sağlar.","İsteğe bağlı. Ön kamera 10 saniye tarar. Yalnız yüz bölgesi cihazında şifreli saklanır.","Ekrandaki öğeleri okumamı ve senin adına dokunup kaydırmamı sağlar. Ayarlarda Lumina’yı seç.")
+            val notes = listOf("Canlı oturumun durumunu gösterir.","Sesli komutlarını duymamı sağlar.","İsteğe bağlı. Ön kamera 10 saniye tarar. Yalnız yüz bölgesi cihazında şifreli saklanır.","Ekrandaki öğeleri okumamı ve senin adına dokunup kaydırmamı sağlar. Ayarlarda Erneys Asistan’ı seç.")
             key(stage) {
                 var fade by remember { mutableStateOf(0f) }
                 LaunchedEffect(Unit) {
@@ -132,7 +132,7 @@ internal fun FirstBoot(defaultName: String, done: (String, Boolean) -> Unit) {
             }
             Column(Modifier.align(Alignment.Center).safeDrawingPadding().imePadding().padding(16.dp).widthIn(max = 560.dp)
                 .verticalScroll(rememberScrollState()).background(ink, RoundedCornerShape(16.dp)).padding(18.dp)) {
-                Text("●  ●  ●     lumina@linux: ~", modifier=Modifier.dust(0), color = mint, fontFamily = mono, fontSize = 13.sp)
+                Text("●  ●  ●     erneys@linux: ~", modifier=Modifier.dust(0), color = mint, fontFamily = mono, fontSize = 13.sp)
                 Spacer(Modifier.padding(vertical = 16.dp).fillMaxWidth().height(1.dp).background(Color(0xFF303840)))
                 Text(if(typed.isEmpty()) "$ ./wake  ▊" else "$ ./wake", modifier=Modifier.dust(0), color = mint, fontFamily = mono)
                 Text(typed, color = Color(0xFF142836), fontFamily = mono, lineHeight = 27.sp, modifier = Modifier.fillMaxWidth().heightIn(min = 168.dp))
@@ -157,7 +157,7 @@ internal fun FirstBoot(defaultName: String, done: (String, Boolean) -> Unit) {
 @Composable
 private fun BootFlight(clock: () -> Float) {
     val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.MONOSPACE } }
-    val logs = remember { listOf("systemctl status lumina", "[ OK ] network.target", "tty1   /dev/input", "user@linux:~$ top", "PID   CPU   MEM   COMMAND", "024   2.3   1.1   init", "128  14.2   3.1   shell", "loading modules...", "127.0.0.1   localhost", "kernel: ready") }
+    val logs = remember { listOf("systemctl status erneys", "[ OK ] network.target", "tty1   /dev/input", "user@linux:~$ top", "PID   CPU   MEM   COMMAND", "024   2.3   1.1   init", "128  14.2   3.1   shell", "loading modules...", "127.0.0.1   localhost", "kernel: ready") }
     Canvas(Modifier.fillMaxSize()) {
         val c = drawContext.canvas.nativeCanvas
         val t = (clock() / 4.5f).coerceIn(0f,1f)
@@ -175,7 +175,7 @@ private fun BootFlight(clock: () -> Float) {
             paint.color = 0xFF007455.toInt()
             repeat(3) { c.drawCircle(6f+it*3.6f,6f,1.1f,paint) }
             paint.textSize = 3.5f
-            c.drawText("lumina@linux: ~",20f,7.3f,paint)
+            c.drawText("erneys@linux: ~",20f,7.3f,paint)
             if (last) c.drawText("$ ./wake",5f,18f,paint)
             else repeat(9) { i ->
                 paint.color = if (i%3==0) 0xFF007455.toInt() else 0xFF466071.toInt()

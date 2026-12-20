@@ -56,7 +56,7 @@ internal fun Personalize(stage:Int, sound:Boolean, scanEnabled:Boolean, go:(Int)
         when(stage) {
             7 -> {
                 val exists = remember { vault.load().isNotBlank() }
-                Text("lumina@linux: ~",modifier=Modifier.dust(0),color=Color(0xFF006C54),fontFamily=androidx.compose.ui.text.font.FontFamily.Monospace)
+                Text("erneys@linux: ~",modifier=Modifier.dust(0),color=Color(0xFF006C54),fontFamily=androidx.compose.ui.text.font.FontFamily.Monospace)
                 Text("API gir ve beynimi başlat", modifier=Modifier.dust(1), style=MaterialTheme.typography.headlineSmall)
                 OutlinedTextField(key,{ key=it },singleLine=true, visualTransformation=PasswordVisualTransformation(),
                     label={ Text("Gemini API anahtarı") },modifier=Modifier.dust(2).fillMaxWidth())

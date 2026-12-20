@@ -135,5 +135,5 @@ jobs:
         run: |
           set -euo pipefail
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA" || exit 0
-          gh release create "v$LUMINA_VERSION_CODE" release/lumina.apk --target "$GITHUB_SHA" --title "Lumina $LUMINA_VERSION_NAME" --generate-notes --latest
+          gh release create "v$LUMINA_VERSION_CODE" release/lumina.apk --target "$GITHUB_SHA" --title "Erneys Asistan $LUMINA_VERSION_NAME" --generate-notes --latest
 

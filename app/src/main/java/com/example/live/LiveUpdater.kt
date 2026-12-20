@@ -36,7 +36,7 @@ internal object LiveUpdater {
     @Suppress("DEPRECATION")
     private fun installed(context: Context) = context.packageManager.getPackageInfo(context.packageName, signingFlag())
     private fun requireReleaseSigner(context: Context): PackageInfo = installed(context).also {
-        check(signer(it) == cert) { "Kurulu APK farklı imzalı. Otomatik güncelleme için Releases bölümündeki imzalı Lumina APK gerekli." }
+        check(signer(it) == cert) { "Kurulu APK farklı imzalı. Otomatik güncelleme için Releases bölümündeki imzalı Erneys Asistan APK gerekli." }
     }
     internal fun newer(installed: Long, offered: Long) = offered > installed
     suspend fun check(context: Context): Update? = withContext(Dispatchers.IO) {

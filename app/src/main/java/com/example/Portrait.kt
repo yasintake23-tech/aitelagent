@@ -147,7 +147,7 @@ internal fun Portrait(next: () -> Unit) {
         }
     }
     Column(Modifier.fillMaxWidth().dust(2).background(Color(0xFFF2F7F8),RoundedCornerShape(16.dp)).padding(14.dp)) {
-        Text("lumina@linux  ~/vision",fontFamily=FontFamily.Monospace,color=teal)
+        Text("erneys@linux  ~/vision",fontFamily=FontFamily.Monospace,color=teal)
         logs.forEachIndexed { i,line -> Text("> "+line,fontFamily=FontFamily.Monospace,fontSize=12.sp,color=teal.copy(alpha=.45f+.09f*i)) }
     }
     if(!saving && !complete && error.isBlank()) TextButton(onClick={ currentNext() }) { Text("Atla") }

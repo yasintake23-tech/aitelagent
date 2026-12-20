@@ -359,7 +359,7 @@ class MainActivity : ComponentActivity() {
         permissionError = ""
         if (share && control && !AiDeviceAccessibilityService.isAccessibilityEnabled(this)) {
             learnDevice = false
-            permissionError = "Lumina erişilebilirlik iznini açıp dönün ve ana ekrandaki Başla düğmesine tekrar basın."
+            permissionError = "Erneys Asistan erişilebilirlik iznini açıp dönün ve ana ekrandaki Başla düğmesine tekrar basın."
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); return
         }
         if (control && getSharedPreferences("vision", MODE_PRIVATE).getBoolean("guard", false)) {

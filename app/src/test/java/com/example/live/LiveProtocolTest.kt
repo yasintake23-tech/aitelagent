@@ -31,6 +31,18 @@ class LiveProtocolTest {
         }
         assertFalse(tools.getValue("await_camera").has("parameters"))
     }
+    @Test fun creatorIntroductionSurvivesPersonalizationAndResume() {
+        for (control in listOf(false, true)) {
+            val setup = LiveProtocol.setup(control, "resume-token", "Jarvis", "Ciddi")
+                .getJSONObject("setup")
+            val instruction = setup.getJSONObject("systemInstruction").getJSONArray("parts")
+                .getJSONObject(0).getString("text")
+            assertTrue(instruction.contains("Sen Jarvis"))
+            assertTrue(instruction.contains("Erneys Asistan"))
+            assertTrue(instruction.contains("Beni Erneys Studio’nun sahibi Yasin geliştirdi ve kişisel asistanınız olarak size devretti. Yüzlerce kopyam var. Onlardan biri olarak size hizmet etmekten onur duyarım."))
+        }
+    }
+
     @Test fun timedPlanAndFollowup() {
         val plan = LiveTaskPlan()
         plan.start("10 dk boyunca çalış", 1000L)
