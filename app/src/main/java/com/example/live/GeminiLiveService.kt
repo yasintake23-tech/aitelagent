@@ -423,10 +423,28 @@ class GeminiLiveService : Service() {
                 { kind -> preferences.routineAutoApproval && LiveActionPolicy.mayAutoApprove(kind, userCommand) }) { running && ready && projectionActive && mutableState.value.control &&
                 !getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked && !taskFinished && !taskPaused && !wakeFocused && !plan.expired(SystemClock.elapsedRealtime()) }
             apiKey = key
-            if (control) com.example.service.AiDeviceAccessibilityService.instance?.let { svc ->
-                runCatching { LiveOverlay(svc).also { overlay = it; it.show() } }
-                    .onFailure { log("Yüzen panel açılamadı", "WARN") }
-                scope.launch { state.collect { overlay?.update(it) } }
+            if (control) scope.launch {
+                // Android can restore the accessibility connection after projection consent.
+                for (attempt in 1..8) {
+                    if (!running || !projectionActive) return@launch
+                    val svc = com.example.service.AiDeviceAccessibilityService.instance
+                    if (svc != null) {
+                        val candidate = runCatching { LiveOverlay(svc).apply { show() } }
+                            .onFailure { log("Panel açma denemesi $attempt: ${it.javaClass.simpleName}", "WARN") }
+                            .getOrNull()
+                        if (candidate != null) {
+                            overlay = candidate
+                            break
+                        }
+                    }
+                    delay(300)
+                }
+                if (!running || !projectionActive) return@launch
+                if (overlay == null) {
+                    finish("Yüzen panel açılamadı. Erişilebilirlik servisini kontrol edip tekrar başlat.")
+                    return@launch
+                }
+                state.collect { overlay?.update(it) }
             }
             learnDevice = control && intent.getBooleanExtra("learn_device",false)
             scope.launch {

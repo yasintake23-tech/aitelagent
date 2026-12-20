@@ -105,12 +105,27 @@ internal fun Personalize(stage:Int, sound:Boolean, scanEnabled:Boolean, go:(Int)
 }
 
 @Composable
-internal fun ProfileControls(learn:()->Unit) {
+internal fun ProfileControls(active:Boolean, learn:()->Unit) {
     val ctx=LocalContext.current
     var msg by remember { mutableStateOf("") }
     var tone by remember { mutableStateOf(ctx.profile().getInt("tone",0)) }
-    TextButton(onClick={ tone=(tone+1)%6; ctx.profile().edit().putInt("tone",tone).apply() }) { Text("Karakteri değiştir · "+tones[tone]) }
-    TextButton(onClick=learn) { Text("Telefonu tanı · cihaz ve uygulama adlarını Gemini ile paylaş") }
+    Text(if(active) "Karakter seçimin sonraki oturumda geçerli olur." else "Karakter seç")
+    tones.forEachIndexed { index, title ->
+        Row(Modifier.fillMaxWidth().clickable {
+            tone=index
+            ctx.profile().edit().putInt("tone",index).apply()
+        }.padding(vertical=6.dp),verticalAlignment=Alignment.CenterVertically) {
+            Canvas(Modifier.size(42.dp)) { pixelFace(drawContext.canvas.nativeCanvas,size.width,index,0f,"Dinliyor") }
+            Column(Modifier.weight(1f).padding(horizontal=8.dp)) {
+                Text(title)
+                Text(styles[index],fontSize=12.sp)
+            }
+            RadioButton(selected=tone==index,onClick=null)
+        }
+    }
+    HorizontalDivider()
+    Text("Cihaz ve uygulama adlarını Gemini ile paylaşarak cihaz belleğini güncelle.")
+    OutlinedButton(enabled=!active,onClick=learn) { Text("Telefonu tanı") }
     TextButton(onClick={ LiveKeyStore(ctx).forget("portrait"); msg="Profil fotoğrafı silindi." }) { Text("Profil fotoğrafını sil") }
     TextButton(onClick={ LiveKeyStore(ctx).forget("device"); msg="Cihaz belleği silindi." }) { Text("Cihaz belleğini sil") }
     if(msg.isNotBlank()) Text(msg)

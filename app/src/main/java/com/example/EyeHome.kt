@@ -16,9 +16,11 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
-import com.example.live.GeminiLiveService
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.geometry.Offset
 import com.example.live.LiveUiState
-import kotlin.math.*
+
 
 @Composable
 private fun Glass(modifier: Modifier, click: () -> Unit, body: @Composable () -> Unit) {
@@ -35,30 +37,24 @@ private fun Glass(modifier: Modifier, click: () -> Unit, body: @Composable () ->
 }
 
 @Composable
-internal fun HeartHome(state: LiveUiState, error: String, settings: () -> Unit, startStop: () -> Unit) {
-    var requested by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(state.connected, requested) {
-        if (requested && state.connected) {
-            requested = false
-            GeminiLiveService.listenNow()
-        }
-    }
-    LaunchedEffect(error, state.status) {
-        if (error.isNotBlank() || (!state.active && state.status != "Hazır")) requested = false
-    }
-    LaunchedEffect(requested, state.active) {
-        if (requested && !state.active) {
-            kotlinx.coroutines.delay(5000)
-            requested = false
-        }
-    }
+internal fun EyeHome(state: LiveUiState, error: String, settings: () -> Unit, startStop: () -> Unit) {
     val ink = Color(0xFF202531)
     Box(Modifier.fillMaxSize().background(Color.White).safeDrawingPadding().padding(20.dp)) {
-        val art = remember { HeartArt() }
-        val beat = rememberInfiniteTransition()
-        val time = beat.animateFloat(0f, 1f, infiniteRepeatable(tween(1000, easing = LinearEasing)))
-        Canvas(Modifier.align(Alignment.Center).fillMaxWidth(.83f).heightIn(max = 410.dp).fillMaxHeight(.56f)) {
-            art.draw(drawContext.canvas.nativeCanvas, size.width, size.height, time.value)
+        val eye = remember { IrisArt() }
+        var focus by remember { mutableStateOf(Offset.Zero) }
+        val target by animateOffsetAsState(focus, spring(.74f, 190f))
+        val motion = rememberInfiniteTransition()
+        val clock = motion.animateFloat(0f, 24f, infiniteRepeatable(tween(24000, easing = LinearEasing)))
+        val alert by animateFloatAsState(if(state.connected) 1f else 0f, spring(.65f, 90f))
+        Canvas(Modifier.align(Alignment.Center).fillMaxWidth(.92f).heightIn(max=360.dp).fillMaxHeight(.52f)
+            .pointerInput(Unit) {
+                detectDragGestures(onDragEnd={focus=Offset.Zero},onDragCancel={focus=Offset.Zero}) { change, _ ->
+                    focus=Offset((change.position.x/size.width*2-1).coerceIn(-1f,1f),
+                        (change.position.y/size.height*2-1).coerceIn(-1f,1f))
+                }
+            }) {
+            eye.draw(drawContext.canvas.nativeCanvas, size.width, size.height, clock.value, alert,
+                if(state.active) state.phase else "",target.x,target.y)
         }
         Glass(Modifier.align(Alignment.TopEnd).size(54.dp), settings) {
             Icon(Icons.Filled.Settings, "Ayarlar", tint = ink)
@@ -70,14 +66,12 @@ internal fun HeartHome(state: LiveUiState, error: String, settings: () -> Unit, 
                 state.approval.isNotBlank() && state.active -> "Onay için ayarları aç"
                 state.active && !state.mic -> "Mikrofon kapalı"
                 state.active && state.connected -> if (state.phase == "Dinliyor") "İstediğini söyle" else state.phase
-                state.active || requested -> "İstediğini söyle"
-                state.status.contains("hata", true) || state.status.contains("başarısız", true) -> state.status
+                state.active -> "Bağlanıyor…"
+                state.status.startsWith("Yüzen panel") || state.status.contains("hata", true) || state.status.contains("başarısız", true) -> state.status
                 else -> ""
             }
             if (message.isNotEmpty()) Text(message, Modifier.padding(bottom = 18.dp), color = ink, fontSize = 19.sp)
-            Glass(Modifier.width(202.dp).height(64.dp), {
-                if (!requested || state.active || error.isNotEmpty()) { requested = !state.active; startStop() }
-            }) {
+            Glass(Modifier.width(202.dp).height(64.dp), startStop) {
                 Text(if (state.active) "Durdur" else "Başla", color = ink, fontWeight = FontWeight.SemiBold, fontSize = 20.sp)
             }
         }
