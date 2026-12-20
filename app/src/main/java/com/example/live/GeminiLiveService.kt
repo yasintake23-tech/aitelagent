@@ -164,7 +164,7 @@ class GeminiLiveService : Service() {
     }
     private fun pollCamera(now:Long) {
         if(camera==null) return
-        if(now-maxOf(cameraTime,cameraStarted)>10000) {
+        if(now-maxOf(cameraTime,cameraStarted)>(if(guarded && cameraTime==0L) 22000L else 10000L)) {
             cameraFailed("Görüntü gelmedi. Kamera iznini kontrol et.")
             return
         }

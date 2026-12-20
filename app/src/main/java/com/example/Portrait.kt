@@ -82,6 +82,7 @@ internal fun Portrait(next: () -> Unit) {
         }
     }
     LaunchedEffect(owner) {
+        var rejected=0
         var previous=android.os.SystemClock.elapsedRealtime()
         while(!complete && error.isBlank()) {
             delay(40)
@@ -95,8 +96,14 @@ internal fun Portrait(next: () -> Unit) {
             val image=preview.bitmap ?: continue
             saving=true
             try {
-                val bytes=withContext(Dispatchers.IO) { faceOnly(image) }
-                if(bytes==null) { elapsed=9500L; continue }
+                val bytes=withContext(Dispatchers.IO) {
+                    faceOnly(image)?.takeIf { com.example.live.PortraitReference.read(it)!=null }
+                }
+                if(bytes==null) {
+                    if(++rejected>=3) error="Yüz net algılanamadı. Mevcut kayıt değiştirilmedi."
+                    elapsed=9000L
+                    continue
+                }
                 if(!owner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) continue
                 withContext(Dispatchers.IO) { LiveKeyStore(ctx).saveLocal("portrait",bytes) }
                 complete=true

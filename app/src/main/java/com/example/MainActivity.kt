@@ -144,6 +144,35 @@ class MainActivity : ComponentActivity() {
                     keyInput = ""
                     page = to
                 }
+                var scanning by remember { mutableStateOf(false) }
+                var scanMessage by remember { mutableStateOf("") }
+                val confirmRescan = androidx.activity.compose.rememberLauncherForActivityResult(
+                    ActivityResultContracts.StartActivityForResult()
+                ) { result ->
+                    if(result.resultCode == RESULT_OK && !GeminiLiveService.state.value.active) scanning=true
+                    else scanMessage="Doğrulama iptal edildi. Portre değiştirilmedi."
+                }
+                @Suppress("DEPRECATION")
+                fun rescan() {
+                    if(GeminiLiveService.state.value.active) return
+                    val lock=getSystemService(android.app.KeyguardManager::class.java)
+                    val prompt=lock.createConfirmDeviceCredentialIntent("Erneys Asistan","Yeni yüz kaydı için cihaz kilidini doğrula.")
+                    if(prompt!=null) confirmRescan.launch(prompt)
+                    else scanMessage="Yüzü yenilemek için önce cihaz kilidi ayarla."
+                }
+                val scanPermission = androidx.activity.compose.rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestPermission()
+                ) { granted ->
+                    if(granted) rescan() else scanMessage="Kamera izni gerekli."
+                }
+                if(scanning) {
+                    androidx.activity.compose.BackHandler { scanning=false }
+                    Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState())
+                        .padding(24.dp), verticalArrangement=Arrangement.spacedBy(18.dp)) {
+                        Portrait { scanning=false }
+                    }
+                    return@MaterialTheme
+                }
                 fun back() = navigate(if (page == "menu") "home" else "menu")
                 androidx.activity.compose.BackHandler(page != "home") { back() }
                 if (page == "home") {
@@ -257,6 +286,14 @@ class MainActivity : ComponentActivity() {
                                 }
                             })
                             if(warning.isNotEmpty()) Text(warning)
+                            OutlinedButton(enabled=!state.active,onClick={
+                                scanMessage=""
+                                warning=""
+                                if(checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED) rescan()
+                                else scanPermission.launch(Manifest.permission.CAMERA)
+                            }) { Text("Yüzü yeniden tara") }
+                            Text("Yeni portre yalnızca tek yüz okunabilirse cihazda şifreli kaydedilir.",fontSize=12.sp)
+                            if(scanMessage.isNotBlank()) Text(scanMessage)
                             HorizontalDivider()
                             Text(if (accessibility) "Erişilebilirlik servisi açık" else "Erişilebilirlik servisi kapalı")
                             OutlinedButton(onClick = { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
