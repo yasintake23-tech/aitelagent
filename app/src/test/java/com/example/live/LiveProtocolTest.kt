@@ -19,7 +19,17 @@ class LiveProtocolTest {
         assertTrue(setup.has("outputAudioTranscription"))
         val defs = setup.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations")
         val names = (0 until defs.length()).map { defs.getJSONObject(it).getString("name") }.toSet()
-        assertEquals(setOf("read_screen", "click_node", "type_text", "navigate", "open_app", "list_apps", "submit_search", "finish_task", "checkpoint", "tap_at", "swipe_at", "long_press_node", "long_press_at", "plan_task", "extend_plan", "task_timer", "wait_screen", "wait_for_user", "advance_step", "task_status", "web_research"), names)
+        assertEquals(setOf("read_screen", "click_node", "type_text", "navigate", "open_app", "list_apps", "submit_search", "finish_task", "checkpoint", "tap_at", "swipe_at", "long_press_node", "long_press_at", "plan_task", "extend_plan", "task_timer", "wait_screen", "wait_for_user", "advance_step", "task_status", "web_research",
+            "mark_camera", "await_camera"), names)
+        assertEquals("Tool names must be unique", names.size, defs.length())
+        val tools = (0 until defs.length()).map { defs.getJSONObject(it) }.associateBy { it.getString("name") }
+        val marker = tools.getValue("mark_camera").getJSONObject("parameters")
+        val required = marker.getJSONArray("required")
+        assertEquals(setOf("x", "y"), (0 until required.length()).map { required.getString(it) }.toSet())
+        for (axis in listOf("x", "y")) {
+            assertEquals("NUMBER", marker.getJSONObject("properties").getJSONObject(axis).getString("type"))
+        }
+        assertFalse(tools.getValue("await_camera").has("parameters"))
     }
     @Test fun timedPlanAndFollowup() {
         val plan = LiveTaskPlan()
