@@ -68,6 +68,11 @@ internal class LiveTaskPlan {
         }
         if (action == "read_screen" && ok) lastObservation = "Ekran okundu"
     }
+    fun progressLabel(): String {
+        if (steps.isEmpty()) return ""
+        val done=index.coerceIn(0,steps.size)
+        return "$done / ${steps.size} tamamlandı"
+    }
     fun result(ok: Boolean) { failures = if (ok) 0 else failures + 1 }
     fun remaining(now: Long): Long = if (deadline == 0L) 0 else ((deadline - now + 999) / 1000).coerceAtLeast(0)
     fun expired(now: Long) = deadline > 0 && now >= deadline

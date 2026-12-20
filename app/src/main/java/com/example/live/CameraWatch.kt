@@ -27,12 +27,14 @@ internal class CameraWatch(
     private val worker=Executors.newSingleThreadExecutor()
     private var provider:ProcessCameraProvider?=null
     private val analysis=ImageAnalysis.Builder().setTargetResolution(android.util.Size(640,480))
+        .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
     private val detector by lazy { FaceDetection.getClient(FaceDetectorOptions.Builder()
         .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL).build()) }
     private val classifier by lazy { ImageLabeling.getClient(ImageLabelerOptions.Builder().setConfidenceThreshold(.18f).build()) }
     @Volatile var birds=false
     @Volatile private var closed=false
+    private var consecutiveErrors=0
     private var last=0L
     private var lastBird=0L
     private var reference:FloatArray?=null
@@ -58,14 +60,20 @@ internal class CameraWatch(
                                 val labels=Tasks.await(classifier.process(InputImage.fromBitmap(frame,0)),3,TimeUnit.SECONDS)
                                 labels.firstOrNull { it.index==20 }?.confidence ?: 0f
                             } else null
-                            main.execute { if(!closed) result(frame,verify,confidence) }
+                            consecutiveErrors=0
+                            main.execute {
+                                if(!closed) runCatching { result(frame,verify,confidence) }
+                                    .onFailure { failed("Önizleme hatası (" + it.javaClass.simpleName + ")") }
+                            }
                         }
                     } catch(e:Exception) {
-                        main.execute { if(!closed) failed("Kamera analizi veya kayıtlı portre okunamadı.") }
+                        if(++consecutiveErrors>=5) main.execute {
+                            if(!closed) failed("Kamera analizi başarısız ("+e.javaClass.simpleName+")")
+                        }
                     } finally { image.close() }
                 }
                 p.bindToLifecycle(this,if(front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA,analysis)
-            }.onFailure { failed("Kamera açılamadı. İzinleri ve kamera kullanımını kontrol et.") }
+            }.onFailure { failed("Kamera bağlanamadı ("+it.javaClass.simpleName+")") }
         },main)
     }
     private fun faces(bitmap:Bitmap)=Tasks.await(detector.process(InputImage.fromBitmap(bitmap,0)),4,TimeUnit.SECONDS)
@@ -122,10 +130,10 @@ internal class CameraWatch(
     fun close() {
         if(closed) return
         closed=true
-        analysis.clearAnalyzer()
+        runCatching { analysis.clearAnalyzer() }
         runCatching { provider?.unbind(analysis) }
-        registry.currentState=Lifecycle.State.DESTROYED
-        worker.execute { if(guarded) detector.close(); if(lastBird>0) classifier.close() }
+        runCatching { registry.currentState=Lifecycle.State.DESTROYED }
+        worker.execute { if(guarded) runCatching { detector.close() }; if(lastBird>0) runCatching { classifier.close() } }
         worker.shutdown()
     }
 }

@@ -10,6 +10,8 @@ internal object LiveTurnPolicy {
         val moreWork = listOf("şimdi devam edeceğim", "bir sonraki adım", "henüz bitmedi", "kalan adım", "devam ediyorum", "şimdi sırada").any { text.contains(it) }
         if (!timed && observed && total > 0 && completed >= total && !moreWork) return Next.COMPLETE
         if (asksNext && !moreWork) return Next.WAIT_FOR_USER
+        if (!moreWork && listOf("başaramadım", "başarısız oldu", "yapamadım", "tamamlayamadım", "işlemi gerçekleştiremedim", "ilerleyemiyorum", "devam edemiyorum").any { text.contains(it) })
+            return Next.WAIT_FOR_USER
         return Next.CONTINUE
     }
 }

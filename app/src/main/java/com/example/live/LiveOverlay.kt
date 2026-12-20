@@ -56,6 +56,12 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
     }.apply { visibility=View.GONE; alpha=.87f; scaleType=android.widget.ImageView.ScaleType.FIT_CENTER
         background=bg(0xAA0A1724.toInt(),14); clipToOutline=true }
     private val vision=label("",10f).apply { visibility=View.GONE }
+    fun cameraError(reason:String) {
+        preview.setImageDrawable(null)
+        preview.visibility=View.GONE
+        vision.text=reason
+        vision.visibility=View.VISIBLE
+    }
     fun preview(frame:android.graphics.Bitmap,caption:String) {
         preview.visibility=View.VISIBLE
         preview.setImageBitmap(frame)
@@ -165,7 +171,7 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         status.text = when {
             state.status.contains("ses tanıma kullanılamıyor") -> "Ses tanıma yok"
             state.approval.isNotBlank() -> "Onaylıyor musunuz?"
-            state.waitReason.isNotBlank() -> state.waitReason
+            state.waitReason.isNotBlank() -> "Dinliyorum • " + state.waitReason
             state.userFocus || state.status.contains("seni dinliyor •") -> "Seni dinliyorum"
             else -> state.phase
         }
@@ -175,7 +181,7 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         timer.visibility = if (state.remaining > 0) View.VISIBLE else View.GONE
         timer.text = "%02d:%02d".format(state.remaining / 60, state.remaining % 60)
         step.visibility = if (state.planProgress.isNotBlank() || state.taskStep.isNotBlank()) View.VISIBLE else View.GONE
-        step.text = listOf(state.planProgress.takeIf { it.isNotBlank() }?.let { "$it tamamlandı" }.orEmpty(), state.taskStep).filter { it.isNotBlank() }.joinToString("\n")
+        step.text = listOf(state.planProgress, state.taskStep).filter { it.isNotBlank() }.joinToString("\n")
         approvalText.visibility = if (state.approval.isNotBlank()) View.VISIBLE else View.GONE
         approvalRow.visibility = approvalText.visibility
         yes.isEnabled = state.phase != "Uyguluyor"

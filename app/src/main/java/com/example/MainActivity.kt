@@ -264,7 +264,7 @@ class MainActivity : ComponentActivity() {
                         "session" -> {
                             Text(state.status, style = MaterialTheme.typography.titleLarge)
                             if (state.remaining > 0) Text("Kalan süre: %02d:%02d".format(state.remaining / 60, state.remaining % 60))
-                            if (state.planProgress.isNotBlank()) Text(state.planProgress + " tamamlandı" + if (state.taskStep.isNotBlank()) " · " + state.taskStep else "")
+                            if (state.planProgress.isNotBlank()) Text(state.planProgress + if (state.taskStep.isNotBlank()) " · " + state.taskStep else "")
                             if (state.approval.isNotBlank()) {
                                 Card(Modifier.fillMaxWidth().padding(top = 12.dp)) {
                                     Column(Modifier.padding(12.dp)) {
@@ -385,7 +385,22 @@ class MainActivity : ComponentActivity() {
         else manager.createScreenCaptureIntent()
         capturePermission.launch(intent)
     }
+    // Projection consent can arrive before the activity regains foreground access.
+    private var deferredStart: Intent? = null
+    override fun onPostResume() {
+        super.onPostResume()
+        deferredStart?.let { data ->
+            deferredStart = null
+            launchSession(data)
+        }
+    }
+
     private fun launchSession(data: Intent?) {
+        if (data != null && !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+            deferredStart = data
+            return
+        }
+        if (GeminiLiveService.state.value.active) return
         val intent = Intent(this, GeminiLiveService::class.java).setAction(GeminiLiveService.START)
         .putExtra("learn_device", learnDevice && requestedControl && data != null)
         .putExtra("lens", if(requestedControl && data!=null) lens else 0)
