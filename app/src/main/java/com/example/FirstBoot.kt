@@ -44,7 +44,8 @@ internal fun FirstBoot(defaultName: String, done: (String, Boolean) -> Unit) {
     var stage by rememberSaveable { mutableStateOf(if (Build.VERSION.SDK_INT >= 33) 0 else 1) }
     var sound by rememberSaveable { mutableStateOf(true) }
     var name by rememberSaveable { mutableStateOf(if (defaultName == "Lumina") "" else defaultName) }
-    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { stage++ }
+    var scanEnabled by rememberSaveable { mutableStateOf(false) }
+    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (stage == 2) scanEnabled = granted; stage++ }
     val settings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { stage = 4 }
     var time by remember { mutableStateOf(0f) }
     LaunchedEffect(stage >= 4, stage >= 5) {
@@ -78,8 +79,8 @@ internal fun FirstBoot(defaultName: String, done: (String, Boolean) -> Unit) {
                     }
                 }
             }
-            val titles = listOf("Bildirimler","Mikrofon","Kamera","Erişilebilirlik servisi")
-            val notes = listOf("Canlı oturumun durumunu gösterir.","Sesli komutlarını duymamı sağlar.","İsteğe bağlı. Birazdan yüzünü ön kamerada görüp profil fotoğrafı kaydedebilirsin.","Ekrandaki öğeleri okumamı ve senin adına dokunup kaydırmamı sağlar. Ayarlarda Lumina’yı seç.")
+            val titles = listOf("Bildirimler","Mikrofon","Yüz taramasına izin ver","Erişilebilirlik servisi")
+            val notes = listOf("Canlı oturumun durumunu gösterir.","Sesli komutlarını duymamı sağlar.","İsteğe bağlı. Ön kamera 10 saniye tarar. Yalnız yüz bölgesi cihazında şifreli saklanır.","Ekrandaki öğeleri okumamı ve senin adına dokunup kaydırmamı sağlar. Ayarlarda Lumina’yı seç.")
             key(stage) {
                 var fade by remember { mutableStateOf(0f) }
                 LaunchedEffect(Unit) {
@@ -100,7 +101,7 @@ internal fun FirstBoot(defaultName: String, done: (String, Boolean) -> Unit) {
                                 1 -> Manifest.permission.RECORD_AUDIO
                                 else -> Manifest.permission.CAMERA
                             }
-                            if (ctx.checkSelfPermission(permission) == 0) stage++ else request.launch(permission)
+                            if (ctx.checkSelfPermission(permission) == 0) { if (stage == 2) scanEnabled = true; stage++ } else request.launch(permission)
                         }
                     }, modifier = Modifier.fillMaxWidth().height(56.dp), colors = ButtonDefaults.buttonColors(containerColor = Color.Black, contentColor = Color.White)) {
                         Text(titles[stage], fontWeight = FontWeight.Bold)
@@ -109,7 +110,7 @@ internal fun FirstBoot(defaultName: String, done: (String, Boolean) -> Unit) {
                 }
             }
         } else if (stage >= 7) {
-            Personalize(stage, sound, { stage = it }) { done(name.trim(), it) }
+            Personalize(stage, sound, scanEnabled, { stage = it }) { done(name.trim(), it) }
         } else if (flying) {
             BootFlight { time }
         } else {

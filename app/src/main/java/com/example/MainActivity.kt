@@ -69,12 +69,12 @@ class MainActivity : ComponentActivity() {
                 background = Color(0xFFFFFFFF), surface = Color(0xFFFFFFFF),
                 onSurface = Color(0xFF132330), onBackground = Color(0xFF132330)
             )) {
-                var showBoot by remember { mutableStateOf(!bootPrefs.getBoolean("cinematic_v2", false) && !GeminiLiveService.state.value.active) }
+                var showBoot by remember { mutableStateOf(!bootPrefs.getBoolean("cinematic_v3", false) && !GeminiLiveService.state.value.active) }
                 if (showBoot) {
                     val prefs = remember { com.example.live.LivePreferences(this@MainActivity) }
                     FirstBoot(prefs.name) { chosen, learn ->
                         prefs.name = chosen
-                        bootPrefs.edit().putBoolean("cinematic_v2", true).apply()
+                        bootPrefs.edit().putBoolean("cinematic_v3", true).apply()
                         hasKey = keys.load().isNotBlank()
                         if (learn) { learnDevice = true; begin(true, true) }
                         showBoot = false

@@ -22,7 +22,7 @@ internal val styles = listOf("Neşeli ve sıcak","Melankolik, sakin ve empatik",
 internal fun Context.profile() = getSharedPreferences("assistant_profile", Context.MODE_PRIVATE)
 
 @Composable
-internal fun Personalize(stage:Int, sound:Boolean, go:(Int)->Unit, finish:(Boolean)->Unit) {
+internal fun Personalize(stage:Int, sound:Boolean, scanEnabled:Boolean, go:(Int)->Unit, finish:(Boolean)->Unit) {
     val ctx = LocalContext.current
     val vault = remember { LiveKeyStore(ctx) }
     var key by remember { mutableStateOf("") }
@@ -70,8 +70,8 @@ internal fun Personalize(stage:Int, sound:Boolean, go:(Int)->Unit, finish:(Boole
                     }
                 }) { Text(if(exists && key.isBlank()) "Kayıtlı anahtarla devam et" else "Onayla") }
             }
-            8 -> if(ctx.checkSelfPermission(android.Manifest.permission.CAMERA)==0) Portrait(sound) { go(12) }
-                else { Text("Kamera izni kapalı. Fotoğraf eklemek isteğe bağlı."); Button(onClick={go(12)}) { Text("Devam et") } }
+            8 -> if(scanEnabled && ctx.checkSelfPermission(android.Manifest.permission.CAMERA)==0) Portrait() { go(12) }
+                else LaunchedEffect(Unit) { go(12) }
             9 -> {
                 Text(greeting, modifier=Modifier.dust(0), style=MaterialTheme.typography.headlineLarge)
                 if(audioFailed) Text("Gemini sesi alınamadı.",color=MaterialTheme.colorScheme.error)
