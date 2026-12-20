@@ -64,17 +64,17 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val bootPrefs = getSharedPreferences("first_boot", MODE_PRIVATE)
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(
-                primary = Color(0xFFADC8FF), onPrimary = Color(0xFF102749),
-                background = Color(0xFF101319), surface = Color(0xFF191E27),
-                onSurface = Color(0xFFE8EAF0), onBackground = Color(0xFFE8EAF0)
+            MaterialTheme(colorScheme = lightColorScheme(
+                primary = Color(0xFF135D80), onPrimary = Color(0xFFFFFFFF),
+                background = Color(0xFFFFFFFF), surface = Color(0xFFFFFFFF),
+                onSurface = Color(0xFF132330), onBackground = Color(0xFF132330)
             )) {
-                var showBoot by remember { mutableStateOf(!bootPrefs.getBoolean("personalized", false) && !GeminiLiveService.state.value.active) }
+                var showBoot by remember { mutableStateOf(!bootPrefs.getBoolean("cinematic_v2", false) && !GeminiLiveService.state.value.active) }
                 if (showBoot) {
                     val prefs = remember { com.example.live.LivePreferences(this@MainActivity) }
                     FirstBoot(prefs.name) { chosen, learn ->
                         prefs.name = chosen
-                        bootPrefs.edit().putBoolean("personalized", true).apply()
+                        bootPrefs.edit().putBoolean("cinematic_v2", true).apply()
                         hasKey = keys.load().isNotBlank()
                         if (learn) { learnDevice = true; begin(true, true) }
                         showBoot = false
@@ -125,10 +125,10 @@ class MainActivity : ComponentActivity() {
                         horizontalAlignment = Alignment.CenterHorizontally) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text(assistantName, fontSize = 29.sp, fontWeight = FontWeight.SemiBold)
-                                Text("Gemini Live", color = Color(0xFFADC8FF), fontSize = 13.sp)
+                                Text(assistantName, modifier=Modifier.dust(0), fontSize = 29.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Gemini Live", color = Color(0xFF135D80), fontSize = 13.sp)
                             }
-                            if (hasKey && !changeKey) IconButton(enabled = !state.active, onClick = { changeKey = true; keyInput = "" }) {
+                            if (hasKey && !changeKey) IconButton(modifier = Modifier.dust(1), enabled = !state.active, onClick = { changeKey = true; keyInput = "" }) {
                                 Icon(Icons.Default.Settings, "Gemini API ayarları")
                             }
                         }
@@ -139,7 +139,7 @@ class MainActivity : ComponentActivity() {
                                     Column(Modifier.padding(12.dp)) {
                                         Text(available.title, fontWeight = FontWeight.SemiBold)
                                         if (updateStatus.isNotBlank()) Text(updateStatus, fontSize = 12.sp)
-                                        Button(enabled = !updateBusy, onClick = {
+                                        Button(modifier = Modifier.dust(2), enabled = !updateBusy, onClick = {
                                             val downloaded = updateFile
                                             if (downloaded != null) {
                                                 runCatching { LiveUpdater.install(this@MainActivity, downloaded, available) }
@@ -158,12 +158,12 @@ class MainActivity : ComponentActivity() {
                                         }) { Text(if (updateFile == null) "Güncellemeyi indir" else "Güncellemeyi kur") }
                                     }
                                 }
-                            } else TextButton(enabled = !updateBusy, onClick = { checkUpdate() }) { Text(if (updateBusy) "Sürüm kontrol ediliyor" else updateStatus.ifBlank { "Güncellemeyi kontrol et" }) }
+                            } else TextButton(modifier = Modifier.dust(3), enabled = !updateBusy, onClick = { checkUpdate() }) { Text(if (updateBusy) "Sürüm kontrol ediliyor" else updateStatus.ifBlank { "Güncellemeyi kontrol et" }) }
                         }
                         Spacer(Modifier.height(28.dp))
-                        Box(Modifier.size(144.dp).background(Brush.radialGradient(listOf(
+                        Box(Modifier.dust(2).size(144.dp).background(Brush.radialGradient(listOf(
                             if (state.connected) Color(0xFF97C1FF) else Color(0xFF657DAB),
-                            Color(0xFF2D416C), Color(0xFF191E27))), CircleShape),
+                            Color(0xFF347A99), Color(0xFFFFFFFF))), CircleShape),
                             contentAlignment = Alignment.Center) {
                             Icon(if (state.sharing) Icons.Default.Visibility else Icons.Default.Mic,
                                 contentDescription = null, modifier = Modifier.size(52.dp), tint = Color.White)
@@ -176,14 +176,14 @@ class MainActivity : ComponentActivity() {
                                 modifier = Modifier.fillMaxWidth(), label = { Text("Gemini API anahtarı") },
                                 singleLine = true, visualTransformation = PasswordVisualTransformation())
                             Spacer(Modifier.height(12.dp))
-                            Button(modifier = Modifier.fillMaxWidth(), enabled = keyInput.trim().length >= 10, onClick = {
+                            Button(modifier = Modifier.dust(4).fillMaxWidth(), enabled = keyInput.trim().length >= 10, onClick = {
                                 runCatching { keys.save(keyInput); hasKey = true; changeKey = false; keyInput = ""; permissionError = "" }
                                     .onFailure { permissionError = "Anahtar güvenli şekilde kaydedilemedi." }
                             }) { Text("Kaydet ve devam et") }
-                            TextButton(onClick = {
+                            TextButton(modifier = Modifier.dust(5), onClick = {
                                 runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://aistudio.google.com/apikey"))) }
                             }) { Text("Gemini API anahtarı al") }
-                            if (hasKey) TextButton(onClick = { changeKey = false; keyInput = "" }) { Text("Vazgeç") }
+                            if (hasKey) TextButton(modifier = Modifier.dust(6), onClick = { changeKey = false; keyInput = "" }) { Text("Vazgeç") }
                         } else {
                             Text(state.status, style = MaterialTheme.typography.titleLarge)
                             if (state.remaining > 0) Text("Kalan süre: %02d:%02d".format(state.remaining / 60, state.remaining % 60))
@@ -194,17 +194,17 @@ class MainActivity : ComponentActivity() {
                                         Text("İşlemi onaylıyor musunuz?", fontWeight = FontWeight.SemiBold)
                                         Text(state.approval)
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Button(onClick = { GeminiLiveService.confirmAction(true) }, enabled = state.phase != "Uyguluyor") { Text("Onayla") }
-                                            OutlinedButton(onClick = { GeminiLiveService.confirmAction(false) }, enabled = state.phase != "Uyguluyor") { Text("Reddet") }
+                                            Button(modifier = Modifier.dust(7), onClick = { GeminiLiveService.confirmAction(true) }, enabled = state.phase != "Uyguluyor") { Text("Onayla") }
+                                            OutlinedButton(modifier = Modifier.dust(8), onClick = { GeminiLiveService.confirmAction(false) }, enabled = state.phase != "Uyguluyor") { Text("Reddet") }
                                         }
                                     }
                                 }
                             }
                             Text(if (state.connected) "Bağlandı" else "Tek model · " + com.example.live.LiveProtocol.MODEL,
-                                color = Color(0xFFA9B2C3), fontSize = 13.sp)
+                                color = Color(0xFF516576), fontSize = 13.sp)
                             Spacer(Modifier.height(24.dp))
                             if (!state.active) {
-                                TextButton(onClick = { showAssistantSettings = !showAssistantSettings }) { Text("Asistan ayarları") }
+                                TextButton(modifier = Modifier.dust(9), onClick = { showAssistantSettings = !showAssistantSettings }) { Text("Asistan ayarları") }
                                 if (showAssistantSettings) {
                                     ProfileControls { learnDevice = true; begin(true, true) }
                                     OutlinedTextField(value = assistantName, onValueChange = { assistantName = it.take(32) },
@@ -219,40 +219,40 @@ class MainActivity : ComponentActivity() {
                                         Switch(checked = routineAllowed, onCheckedChange = { routineAllowed = it })
                                     }
                                     Text("Açıkken açıkça istediğin ücretsiz yükleme/güncelleme ve WhatsApp mesajları için tekrar onay sorulmaz. Silme, ödeme ve hassas ekranlar kapsam dışıdır.", fontSize = 12.sp)
-                                    Button(onClick = { preferences.name = assistantName; preferences.wake = wakeEnabled; preferences.routineAutoApproval = routineAllowed; assistantName = preferences.name; showAssistantSettings = false }) { Text("Kaydet") }
+                                    Button(modifier = Modifier.dust(10), onClick = { preferences.name = assistantName; preferences.wake = wakeEnabled; preferences.routineAutoApproval = routineAllowed; assistantName = preferences.name; showAssistantSettings = false }) { Text("Kaydet") }
                                 }
-                                Button(modifier = Modifier.fillMaxWidth().height(54.dp), onClick = { begin(true, true) }) {
+                                Button(modifier = Modifier.dust(11).fillMaxWidth().height(54.dp), onClick = { begin(true, true) }) {
                                     Icon(Icons.Default.PlayArrow, null); Spacer(Modifier.width(10.dp)); Text("Otonom cihaz görevi")
                                 }
-                                Text("Gemini ekranı görür ve izin verdiğin işlemleri gerçekleştirir.", color = Color(0xFFA9B2C3), fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+                                Text("Gemini ekranı görür ve izin verdiğin işlemleri gerçekleştirir.", color = Color(0xFF516576), fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
                                 Spacer(Modifier.height(10.dp))
-                                OutlinedButton(modifier = Modifier.fillMaxWidth().height(50.dp), onClick = { begin(false, false) }) {
+                                OutlinedButton(modifier = Modifier.dust(12).fillMaxWidth().height(50.dp), onClick = { begin(false, false) }) {
                                     Icon(Icons.Default.Mic, null); Spacer(Modifier.width(10.dp)); Text("Sadece canlı konuş")
                                 }
-                                OutlinedButton(modifier = Modifier.fillMaxWidth().height(50.dp), onClick = { begin(true, false) }) {
+                                OutlinedButton(modifier = Modifier.dust(13).fillMaxWidth().height(50.dp), onClick = { begin(true, false) }) {
                                     Icon(Icons.Default.Visibility, null); Spacer(Modifier.width(10.dp)); Text("Sadece ekranı paylaş")
                                 }
-                                if (!accessibility) TextButton(onClick = { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
+                                if (!accessibility) TextButton(modifier = Modifier.dust(2), onClick = { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
                                     Text("Erişilebilirlik iznini aç")
                                 }
                                 Text("Ekran ve ses Gemini'ye iletilir. Ödeme, parola ve hassas işlemleri kendin yap.",
-                                    color = Color(0xFFA9B2C3), fontSize = 12.sp)
+                                    color = Color(0xFF516576), fontSize = 12.sp)
                             } else {
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    OutlinedButton(onClick = { GeminiLiveService.toggleMicrophone() }) {
+                                    OutlinedButton(modifier = Modifier.dust(3), onClick = { GeminiLiveService.toggleMicrophone() }) {
                                         Text(if (state.mic) "Sustur" else "Mikrofonu aç")
                                     }
-                                    Button(onClick = { stopSession() }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC54F58), contentColor = Color.White)) {
+                                    Button(modifier = Modifier.dust(4), onClick = { stopSession() }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC54F58), contentColor = Color.White)) {
                                         Icon(Icons.Default.Stop, null); Spacer(Modifier.width(6.dp)); Text("Durdur")
                                     }
                                 }
                                 if (state.sharing) Text(if (state.control) "Ekran paylaşımı · Kontrol açık" else "Ekran paylaşımı · Salt izleme",
-                                    color = Color(0xFFADC8FF), modifier = Modifier.padding(top = 12.dp))
-                                TextButton(onClick = { GeminiLiveService.toggleSpeaker() }) { Text(if (state.speaker) "Asistan sesini kapat" else "Asistan sesini aç") }
+                                    color = Color(0xFF135D80), modifier = Modifier.padding(top = 12.dp))
+                                TextButton(modifier = Modifier.dust(5), onClick = { GeminiLiveService.toggleSpeaker() }) { Text(if (state.speaker) "Asistan sesini kapat" else "Asistan sesini aç") }
                                 Spacer(Modifier.height(20.dp))
                                 OutlinedTextField(value = prompt, onValueChange = { prompt = it },
                                     modifier = Modifier.fillMaxWidth(), label = { Text(if (state.control) "Görev yaz • Örn. YouTube'u aç" else "Gemini'ye yaz") }, enabled = state.connected,
-                                    trailingIcon = { IconButton(enabled = state.connected && prompt.isNotBlank(), onClick = {
+                                    trailingIcon = { IconButton(modifier = Modifier.dust(6), enabled = state.connected && prompt.isNotBlank(), onClick = {
                                         GeminiLiveService.sendText(prompt); prompt = ""
                                     }) { Icon(Icons.Default.Send, "Gönder") } })
                             }
@@ -261,15 +261,15 @@ class MainActivity : ComponentActivity() {
                                 Card(Modifier.fillMaxWidth()) {
                                     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         if (state.userText.isNotBlank()) {
-                                            Text("Sen", fontSize = 12.sp, color = Color(0xFFA9B2C3)); Text(state.userText)
+                                            Text("Sen", fontSize = 12.sp, color = Color(0xFF516576)); Text(state.userText)
                                         }
                                         if (state.assistantText.isNotBlank()) {
-                                            Text(assistantName, fontSize = 12.sp, color = Color(0xFFADC8FF)); Text(state.assistantText)
+                                            Text(assistantName, fontSize = 12.sp, color = Color(0xFF135D80)); Text(state.assistantText)
                                         }
                                     }
                                 }
                             }
-                            TextButton(onClick = { showLogs = true }) { Text("Tanılama kayıtları") }
+                            TextButton(modifier = Modifier.dust(7), onClick = { showLogs = true }) { Text("Tanılama kayıtları") }
                         }
                         if (permissionError.isNotBlank()) Text(permissionError, color = MaterialTheme.colorScheme.error)
                     }
@@ -281,7 +281,7 @@ class MainActivity : ComponentActivity() {
                             if (logs.isEmpty()) Text("Henüz kayıt yok.")
                             logs.forEach { Text(AgentLogStore.formatTimestamp(it.timestamp) + " · " + it.level + " · " + it.message,
                                 modifier = Modifier.padding(bottom = 8.dp), fontSize = 12.sp) }
-                        } }, confirmButton = { TextButton(onClick = { showLogs = false }) { Text("Kapat") } })
+                        } }, confirmButton = { TextButton(modifier = Modifier.dust(8), onClick = { showLogs = false }) { Text("Kapat") } })
                 }
             }
         }

@@ -1,7 +1,7 @@
 package com.example
 
 import android.content.Context
-import android.speech.tts.TextToSpeech
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,32 +30,38 @@ internal fun Personalize(stage:Int, sound:Boolean, go:(Int)->Unit, finish:(Boole
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val greeting = "Merhaba kullanıcı, hadi seninle beni renklendirelim."
-    if (stage == 9) {
-        DisposableEffect(sound) {
-            var voice: TextToSpeech? = null
-            var alive = true
-            if (sound) voice = TextToSpeech(ctx) { status ->
-                if (alive && status == TextToSpeech.SUCCESS) {
-                    voice?.language = java.util.Locale("tr","TR")
-                    voice?.speak(greeting,TextToSpeech.QUEUE_FLUSH,null,"welcome")
-                }
-            }
-            onDispose { alive = false; voice?.stop(); voice?.shutdown() }
-        }
-        LaunchedEffect(Unit) { delay(4200); go(10) }
+    var silent by rememberSaveable { mutableStateOf(false) }
+    var audioFailed by remember { mutableStateOf(false) }
+    if(stage == 12) {
+        LaunchedEffect(Unit) { delay(3550); go(9) }
+        LaunchedEffect(sound) { if(sound) runCatching { playBootPcm(withContext(Dispatchers.Default) { machineSound() }) } }
+        return
     }
-    Column(Modifier.fillMaxSize().background(Color(0xFF0B1016)).safeDrawingPadding().imePadding()
+    if(stage == 9) {
+        LaunchedEffect(sound) {
+            if(sound && !silent) {
+                silent=true
+                try {
+                    val bytes=greetingAudio(withContext(Dispatchers.IO){vault.load()},greeting)
+                    playBootPcm(bytes)
+                } catch(e:Exception) { currentCoroutineContext().ensureActive(); audioFailed=true; delay(2200) }
+            } else delay(3200)
+            delay(450); go(10)
+        }
+    }
+    androidx.compose.runtime.key(stage) {
+    Column(Modifier.fillMaxSize().background(Color.White).safeDrawingPadding().imePadding()
         .verticalScroll(rememberScrollState()).padding(horizontal=24.dp,vertical=64.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally) {
         when(stage) {
             7 -> {
                 val exists = remember { vault.load().isNotBlank() }
-                Text("lumina@linux: ~",color=Color(0xFF90FAD0),fontFamily=androidx.compose.ui.text.font.FontFamily.Monospace)
-                Text("API gir ve beynimi başlat", style=MaterialTheme.typography.headlineSmall)
+                Text("lumina@linux: ~",modifier=Modifier.dust(0),color=Color(0xFF006C54),fontFamily=androidx.compose.ui.text.font.FontFamily.Monospace)
+                Text("API gir ve beynimi başlat", modifier=Modifier.dust(1), style=MaterialTheme.typography.headlineSmall)
                 OutlinedTextField(key,{ key=it },singleLine=true, visualTransformation=PasswordVisualTransformation(),
-                    label={ Text("Gemini API anahtarı") },modifier=Modifier.fillMaxWidth())
+                    label={ Text("Gemini API anahtarı") },modifier=Modifier.dust(2).fillMaxWidth())
                 if (error.isNotEmpty()) Text(error,color=MaterialTheme.colorScheme.error)
-                Button(enabled=!busy && (exists || key.isNotBlank()), onClick={
+                Button(modifier=Modifier.dust(3),enabled=!busy && (exists || key.isNotBlank()), onClick={
                     busy=true
                     scope.launch {
                         val saved=withContext(Dispatchers.IO) { runCatching { if(key.isNotBlank()) vault.save(key); check(vault.load().isNotBlank()) }.isSuccess }
@@ -64,32 +70,38 @@ internal fun Personalize(stage:Int, sound:Boolean, go:(Int)->Unit, finish:(Boole
                     }
                 }) { Text(if(exists && key.isBlank()) "Kayıtlı anahtarla devam et" else "Onayla") }
             }
-            8 -> if(ctx.checkSelfPermission(android.Manifest.permission.CAMERA)==0) Portrait { go(9) }
-                else { Text("Kamera izni kapalı. Fotoğraf eklemek isteğe bağlı."); Button(onClick={go(9)}) { Text("Devam et") } }
-            9 -> Text(greeting, style=MaterialTheme.typography.headlineLarge)
+            8 -> if(ctx.checkSelfPermission(android.Manifest.permission.CAMERA)==0) Portrait(sound) { go(12) }
+                else { Text("Kamera izni kapalı. Fotoğraf eklemek isteğe bağlı."); Button(onClick={go(12)}) { Text("Devam et") } }
+            9 -> {
+                Text(greeting, modifier=Modifier.dust(0), style=MaterialTheme.typography.headlineLarge)
+                if(audioFailed) Text("Gemini sesi alınamadı.",color=MaterialTheme.colorScheme.error)
+                TextButton(onClick={go(10)}) { Text("Devam et") }
+            }
             10 -> {
-                Text("Nasıl biri olayım?",style=MaterialTheme.typography.headlineMedium)
+                Text("Nasıl biri olayım?",modifier=Modifier.dust(0),style=MaterialTheme.typography.headlineMedium)
                 repeat(3) { row ->
                     Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                         repeat(2) { col ->
                             val i=row*2+col
-                            Column(Modifier.weight(1f).background(Color(colors[i]).copy(alpha=.13f),RoundedCornerShape(24.dp))
+                            Column(Modifier.weight(1f).dust(i+1).background(Color(colors[i]).copy(alpha=.13f),RoundedCornerShape(24.dp))
                                 .clickable { ctx.profile().edit().putInt("tone",i).apply(); go(11) }.padding(12.dp),horizontalAlignment=Alignment.CenterHorizontally) {
                                 Canvas(Modifier.size(94.dp)) { drawContext.canvas.nativeCanvas.let { pixelFace(it,size.width,i,0f,"") } }
-                                Text(tones[i],color=Color(colors[i]),fontSize=17.sp)
+                                Text(tones[i],color=Color(0xFF162B39),fontSize=17.sp)
                             }
                         }
                     }
                 }
             }
             else -> {
-                Text("Evimi tanıyabilir miyim?",style=MaterialTheme.typography.headlineMedium)
-                Text("Ana ekrana geçip cihaz modelini, Android sürümünü ve açılabilen uygulamaların adlarını öğrenirim. Bu bilgiler şifreli saklanır ve canlı oturumlarda Gemini’ye iletilir. Ekran paylaşımı için Android onayı gerekir.")
-                Button(onClick={finish(true)}) { Text("Tanı") }
-                TextButton(onClick={finish(false)}) { Text("Şimdi değil") }
+                Text("Evimi tanıyabilir miyim?",modifier=Modifier.dust(0),style=MaterialTheme.typography.headlineMedium)
+                Text("Ana ekrana geçip cihaz modelini, Android sürümünü ve açılabilen uygulamaların adlarını öğrenirim. Bu bilgiler şifreli saklanır ve canlı oturumlarda Gemini’ye iletilir. Ekran paylaşımı için Android onayı gerekir.",modifier=Modifier.dust(2))
+                Button(modifier=Modifier.dust(3),onClick={finish(true)}) { Text("Tanı") }
+                TextButton(modifier=Modifier.dust(4),onClick={finish(false)}) { Text("Şimdi değil") }
             }
         }
     }
+}
+
 }
 
 @Composable
