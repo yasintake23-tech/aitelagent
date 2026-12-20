@@ -57,7 +57,7 @@ data class LiveUiState(
     val active: Boolean = false, val connected: Boolean = false,
     val sharing: Boolean = false, val control: Boolean = false,
     val mic: Boolean = false, val speaker: Boolean = true, val phase: String = "Hazır", val status: String = "Hazır",
-    val userText: String = "", val assistantText: String = "", val approval: String = "", val taskStep: String = "", val remaining: Long = 0, val planProgress: String = "", val userFocus: Boolean = false, val waitReason: String = ""
+    val userText: String = "", val assistantText: String = "", val approval: String = "", val taskStep: String = "", val remaining: Long = 0, val planProgress: String = "", val userFocus: Boolean = false, val waitReason: String = "", val failedAttempts: Int = 0
 )
 
 class GeminiLiveService : Service() {
@@ -243,7 +243,7 @@ class GeminiLiveService : Service() {
     }
     private var taskTimer: Job? = null
     private fun renderPlan() {
-        mutableState.value = mutableState.value.copy(taskStep = if (taskActive) listOf(plan.steps.getOrNull(plan.index) ?: "Sonuç veya yeni adım değerlendiriliyor", plan.lastObservation).filter { it.isNotBlank() }.joinToString(" • ") else "",
+        mutableState.value = mutableState.value.copy(failedAttempts = if (taskActive) plan.failures else 0, taskStep = if (taskActive) listOf(plan.steps.getOrNull(plan.index) ?: "Sonuç veya yeni adım değerlendiriliyor", plan.lastObservation).filter { it.isNotBlank() }.joinToString(" • ") else "",
             remaining = if (taskActive) plan.remaining(SystemClock.elapsedRealtime()) else 0,
             planProgress = if (plan.steps.isNotEmpty()) "${plan.index}/${plan.steps.size}" else "")
     }

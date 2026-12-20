@@ -119,10 +119,23 @@ class MainActivity : ComponentActivity() {
                     lifecycle.addObserver(observer)
                     onDispose { lifecycle.removeObserver(observer) }
                 }
+                var settingsOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+                androidx.activity.compose.BackHandler(settingsOpen) { settingsOpen = false }
+                if (!settingsOpen) {
+                    HeartHome(state, permissionError, { settingsOpen = true }) {
+                        when {
+                            state.active -> GeminiLiveService.stopLive()
+                            !hasKey -> settingsOpen = true
+                            else -> begin(false, false)
+                        }
+                    }
+                    return@MaterialTheme
+                }
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()
                         .verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 18.dp),
                         horizontalAlignment = Alignment.CenterHorizontally) {
+                        TextButton(onClick = { settingsOpen = false }, modifier = Modifier.align(Alignment.Start)) { Text("‹  Ana ekran") }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(assistantName, modifier=Modifier.dust(0), fontSize = 29.sp, fontWeight = FontWeight.SemiBold)

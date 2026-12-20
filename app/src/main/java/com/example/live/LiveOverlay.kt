@@ -143,7 +143,7 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         approvalRow.visibility = approvalText.visibility
         yes.isEnabled = state.phase != "Uyguluyor"
         no.isEnabled = yes.isEnabled
-        orb.phase = state.phase
+        orb.react(state)
         mic.text = if (state.mic) "Mik ✓" else "Mik —"
         sound.text = if (state.speaker) "Ses ✓" else "Ses —"
     }
