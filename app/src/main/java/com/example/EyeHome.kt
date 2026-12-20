@@ -67,7 +67,7 @@ internal fun EyeHome(state: LiveUiState, error: String, settings: () -> Unit, st
                 state.active && !state.mic -> "Mikrofon kapalı"
                 state.active && state.connected -> if (state.phase == "Dinliyor") "İstediğini söyle" else state.phase
                 state.active -> "Bağlanıyor…"
-                state.status.startsWith("Kamera") || state.status.startsWith("Yüz") || state.status.startsWith("Canlı oturum başlatılamadı") || state.status.startsWith("Yüzen panel") || state.status.contains("hata", true) || state.status.contains("başarısız", true) -> state.status
+                state.status !in setOf("Hazır", "Oturum durduruldu") -> state.status
                 else -> ""
             }
             if (message.isNotEmpty()) Text(message, Modifier.padding(bottom = 18.dp), color = ink, fontSize = 19.sp)

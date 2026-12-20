@@ -39,6 +39,11 @@ class MainActivity : ComponentActivity() {
     private var hasKey by mutableStateOf(false)
     private var accessibility by mutableStateOf(false)
     private var permissionError by mutableStateOf("")
+    private var startup by mutableStateOf("")
+    private var launchGeneration = 0
+    private fun startupLog(message: String) {
+        runCatching { AgentLogStore.record(this, "INFO", "GeminiLive", message) }
+    }
     private var learnDevice = false
     private var lens by mutableStateOf(0)
     private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -51,7 +56,11 @@ class MainActivity : ComponentActivity() {
     }
     private val capturePermission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val data = result.data
-        if (result.resultCode == RESULT_OK && data != null) launchSession(data)
+        startup = ""
+        if (result.resultCode == RESULT_OK && data != null) {
+            startupLog("Ekran paylaşımı onaylandı")
+            launchSession(data)
+        }
         else { learnDevice = false; permissionError = "Ekran paylaşımı iptal edildi." }
     }
 
@@ -84,6 +93,11 @@ class MainActivity : ComponentActivity() {
                     return@MaterialTheme
                 }
                 val state by GeminiLiveService.state.collectAsState()
+                LaunchedEffect(state.active, state.status) {
+                    if (state.active || (!state.active && state.status != "Hazır" && startup == "Asistan başlatılıyor…")) {
+                        startup = ""
+                    }
+                }
                 var changeKey by remember { mutableStateOf(false) }
                 var keyInput by remember { mutableStateOf("") }
                 var prompt by remember { mutableStateOf("") }
@@ -133,7 +147,7 @@ class MainActivity : ComponentActivity() {
                 fun back() = navigate(if (page == "menu") "home" else "menu")
                 androidx.activity.compose.BackHandler(page != "home") { back() }
                 if (page == "home") {
-                    EyeHome(state, permissionError, {
+                    EyeHome(state, permissionError.ifBlank { startup }, {
                         navigate(if (state.approval.isNotBlank()) "session" else "menu")
                     }) {
                         when {
@@ -328,6 +342,7 @@ class MainActivity : ComponentActivity() {
                             TextButton(modifier = Modifier, onClick = { showLogs = true }) { Text("Tanılama kayıtları") }
                         }
                     }
+                    if (startup.isNotBlank() && !state.active) Text(startup)
                     if (permissionError.isNotBlank() && page in listOf("key","session","profile"))
                     Text(permissionError, color = MaterialTheme.colorScheme.error)
                 }
@@ -355,8 +370,9 @@ class MainActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
     }
     private fun begin(share: Boolean, control: Boolean) {
-        if (GeminiLiveService.state.value.active) return
+        if (GeminiLiveService.state.value.active || startup.isNotEmpty()) return
         permissionError = ""
+        startupLog("Başlatma isteği: ekran=$share kontrol=$control")
         if (share && control && !AiDeviceAccessibilityService.isAccessibilityEnabled(this)) {
             learnDevice = false
             permissionError = "Erneys Asistan erişilebilirlik iznini açıp dönün ve ana ekrandaki Başla düğmesine tekrar basın."
@@ -380,35 +396,72 @@ class MainActivity : ComponentActivity() {
     }
     private fun continueStart() {
         if (!requestedShare) { launchSession(null); return }
-        val manager = getSystemService(MediaProjectionManager::class.java)
-        val intent = if (Build.VERSION.SDK_INT >= 34) manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
-        else manager.createScreenCaptureIntent()
-        capturePermission.launch(intent)
-    }
-    // Projection consent can arrive before the activity regains foreground access.
-    private var deferredStart: Intent? = null
-    override fun onPostResume() {
-        super.onPostResume()
-        deferredStart?.let { data ->
-            deferredStart = null
-            launchSession(data)
+        val requestId = ++launchGeneration
+        startup = "Ekran paylaşımı onayı bekleniyor…"
+        lifecycle.runOnceOnResume {
+            runCatching {
+                val manager = getSystemService(MediaProjectionManager::class.java)
+                val request = if (Build.VERSION.SDK_INT >= 34)
+                    manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+                else manager.createScreenCaptureIntent()
+                capturePermission.launch(request)
+                startupLog("Ekran paylaşımı iletişim kutusu istendi")
+                window.decorView.postDelayed({
+                    if (!isDestroyed && requestId == launchGeneration && startup.isNotEmpty() &&
+                        lifecycle.currentState == androidx.lifecycle.Lifecycle.State.RESUMED && hasWindowFocus()) {
+                        startup = ""
+                        learnDevice = false
+                        permissionError = "Android paylaşım onayı alınamadı. Başla’ya tekrar dokun."
+                        startupLog(permissionError)
+                    }
+                }, 8000L)
+            }.onFailure {
+                startup = ""
+                learnDevice = false
+                permissionError = "Ekran paylaşımı açılamadı (${it.javaClass.simpleName}). Tekrar dene."
+                startupLog(permissionError)
+            }
         }
     }
 
     private fun launchSession(data: Intent?) {
-        if (data != null && !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
-            deferredStart = data
+        startup = "Asistan başlatılıyor…"
+        val generation = ++launchGeneration
+        lifecycle.runOnceOnResume {
+            if (generation == launchGeneration) startLiveService(data, generation)
+        }
+    }
+
+    private fun startLiveService(data: Intent?, generation: Int) {
+        if (GeminiLiveService.state.value.active) {
+            startup = ""
             return
         }
-        if (GeminiLiveService.state.value.active) return
         val intent = Intent(this, GeminiLiveService::class.java).setAction(GeminiLiveService.START)
         .putExtra("learn_device", learnDevice && requestedControl && data != null)
         .putExtra("lens", if(requestedControl && data!=null) lens else 0)
         .putExtra(GeminiLiveService.EXTRA_CONTROL, requestedControl && data != null)
         learnDevice = false
         if (data != null) intent.putExtra(GeminiLiveService.EXTRA_PROJECTION, data)
-        runCatching { if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent) }
-        .onFailure { permissionError = "Canlı servis başlatılamadı." }
+        runCatching {
+            checkNotNull(if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent))
+            startupLog("Canlı servis başlatma isteği gönderildi")
+            window.decorView.postDelayed({
+                if (!isDestroyed && generation == launchGeneration && startup.isNotBlank()) {
+                    startup = ""
+                    val current = GeminiLiveService.state.value
+                    if (!current.active) {
+                        permissionError = current.status.takeUnless { it == "Hazır" || it == "Oturum durduruldu" }
+                            ?: "Asistan başlatılamadı. Başla’ya tekrar dokun."
+                        startupLog(permissionError)
+                    }
+                }
+            }, 8000L)
+        }.onFailure {
+            startup = ""
+            permissionError = "Canlı servis başlatılamadı (${it.javaClass.simpleName})."
+            startupLog(permissionError)
+        }
     }
     private fun stopSession() {
         startService(Intent(this, GeminiLiveService::class.java).setAction(GeminiLiveService.STOP))
