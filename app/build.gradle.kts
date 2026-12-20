@@ -93,6 +93,7 @@ dependencies {
   implementation(libs.androidx.camera.lifecycle)
   implementation(libs.androidx.camera.view)
   implementation("androidx.camera:camera-mlkit-vision:1.5.0")
+  implementation("com.google.mlkit:image-labeling:17.0.9")
   implementation("com.google.mlkit:face-detection:16.1.7")
   implementation(libs.androidx.compose.material.icons.core)
   implementation(libs.androidx.compose.material.icons.extended)

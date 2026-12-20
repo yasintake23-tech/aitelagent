@@ -35,6 +35,41 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         setPadding(dp(4), dp(6), dp(4), dp(6))
     }
     private val orb = LiveOrb(service)
+    private val preview=object:android.widget.ImageView(service) {
+        var marked=0L
+        var px=0f
+        var py=0f
+        val pen=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color=0xFF69FFDF.toInt(); style=android.graphics.Paint.Style.STROKE; strokeWidth=dp(2).toFloat()
+        }
+        override fun onDraw(canvas:android.graphics.Canvas) {
+            super.onDraw(canvas)
+            val age=android.os.SystemClock.uptimeMillis()-marked
+            if(age !in 0L..2400L) return
+            val pulse=(age%800)/800f
+            pen.alpha=255
+            canvas.drawCircle(px,py,dp(6).toFloat(),pen)
+            pen.alpha=((1-pulse)*255).toInt()
+            canvas.drawCircle(px,py,dp(8)+dp(18)*pulse,pen)
+            postInvalidateOnAnimation()
+        }
+    }.apply { visibility=View.GONE; alpha=.87f; scaleType=android.widget.ImageView.ScaleType.FIT_CENTER
+        background=bg(0xAA0A1724.toInt(),14); clipToOutline=true }
+    private val vision=label("",10f).apply { visibility=View.GONE }
+    fun preview(frame:android.graphics.Bitmap,caption:String) {
+        preview.visibility=View.VISIBLE
+        preview.setImageBitmap(frame)
+        vision.visibility=View.VISIBLE
+        if(vision.text!=caption) vision.text=caption
+    }
+    fun mark(x:Double,y:Double) {
+        val d=preview.drawable ?: return
+        val point=floatArrayOf((x*d.intrinsicWidth/1000).toFloat(),(y*d.intrinsicHeight/1000).toFloat())
+        preview.imageMatrix.mapPoints(point)
+        preview.px=point[0]; preview.py=point[1]
+        preview.marked=android.os.SystemClock.uptimeMillis()
+        preview.invalidate()
+    }
     private val status = label("Bağlanıyor", 10f).apply { maxLines = 3 }
     private val timer = label("", 14f).apply { visibility = View.GONE; setTextColor(0xFFB7D8FF.toInt()) }
     private val step = label("", 10f).apply { maxLines = 2; visibility = View.GONE }
@@ -59,6 +94,8 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
     private var shown = false
     init {
         panel.addView(orb, LinearLayout.LayoutParams(dp(60), dp(60)))
+        panel.addView(preview,LinearLayout.LayoutParams(dp(96),dp(108)))
+        panel.addView(vision)
         panel.addView(status)
         panel.addView(timer)
         panel.addView(step)

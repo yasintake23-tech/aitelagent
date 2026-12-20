@@ -81,7 +81,7 @@ internal class LiveTaskPlan {
             val text = command.lowercase(Locale("tr", "TR"))
             if (Regex("""(?:dakika|dk|saniye|sn|saat)\s*(?:uzunluğundaki|uzunluğunda|lık video|lik video)""").containsMatchIn(text)) return false
             return durationSeconds(text) != null && (isContinuation(text) ||
-                listOf("süre", "zamanlayıcı", "geri say", "boyunca", "daha", "bekle", "kur", "uzat", "ayarla", "dakikalığına", "saniyeliğine", "mesajlaş", "konuş", "çalış", "takip et", "yap").any { text.contains(it) } ||
+                listOf("süre", "zamanlayıcı", "geri say", "boyunca", "daha", "bekle", "kur", "uzat", "ayarla", "dakikalığına", "saniyeliğine", "mesajlaş", "konuş", "çalış", "takip et", "izle", "kadraj", "gözle", "yap").any { text.contains(it) } ||
                 Regex("""^\s*(?:\d+|bir|iki|üç|dört|beş|altı|yedi|sekiz|dokuz|on|yirmi|otuz)\s*(?:dk|dakika|sn|saniye|saat)\s*[.!?]?\s*$""").matches(text))
         }
         fun durationSeconds(command: String): Long? {

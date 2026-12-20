@@ -4,6 +4,7 @@
 
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -69,7 +70,7 @@
         </service>
 
         <service android:name=".live.GeminiLiveService"
-            android:foregroundServiceType="microphone|mediaProjection"
+            android:foregroundServiceType="microphone|mediaProjection|camera"
             android:exported="false" />
 
         <!-- Foreground Agent Service for background listening & floating overlay -->

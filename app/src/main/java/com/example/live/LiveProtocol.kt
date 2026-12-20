@@ -56,6 +56,9 @@ internal object LiveProtocol {
             Kullanıcı dur derse hemen dur; kendiliğinden görev başlatma. Başarısız sonucu başarı diye anlatma.
         """.trimIndent()))),
         "tools" to JSONArray().put(json("functionDeclarations" to JSONArray().apply {
+            put(tool("mark_camera", "Kamera görüntüsündeki el veya sorulan nesnenin merkezinde ışık halkası göster. Ekrana dokunmaz.",
+                "x" to parameter("NUMBER","Kamera karesinde soldan 0-1000"), "y" to parameter("NUMBER","Kamera karesinde üstten 0-1000")))
+            put(tool("await_camera", "Süreli kuş izlemede sonraki yerel kamera olayına kadar sessiz bekle. Olayın eylemini doğruladıktan sonra tekrar çağır."))
             put(tool("read_screen", "Güncel ekranın uygulamasını, düğümlerini, düzenlenebilir alanlarını ve ekran kimliğini oku."))
             put(tool("list_apps", "Yüklü uygulamalarda görünen ad veya paket adına göre ara.",
                 "query" to parameter("STRING", "Uygulama adı; boş değer tüm uygulamaları listeler")))

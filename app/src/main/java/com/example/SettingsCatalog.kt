@@ -19,7 +19,8 @@ private val catalog = listOf(
     Entry("voice","Asistan","Ad ve seslenme",Icons.Default.Mic,Color(0xFF6366CE)),
     Entry("profile","Asistan","Karakter ve hafıza",Icons.Default.Face,Color(0xFFB15695)),
     Entry("session","Canlı kontrol","Oturum ve görevler",Icons.Default.PlayArrow,Color(0xFF168C83)),
-    Entry("privacy","Canlı kontrol","İzinler ve onaylar",Icons.Default.Lock,Color(0xFF347BDD)),
+    Entry("camera","Canlı kontrol","Kamera ve takip",Icons.Default.CameraAlt,Color(0xFF337FAF)),
+    Entry("privacy","Canlı kontrol","Güvenlik ve izinler",Icons.Default.Lock,Color(0xFF347BDD)),
     Entry("key","Sistem","API anahtarı",Icons.Default.Key,Color(0xFFBF7428)),
     Entry("updates","Sistem","Güncellemeler",Icons.Default.Update,Color(0xFF447D9D)),
     Entry("logs","Sistem","Tanılama",Icons.Default.Timeline,Color(0xFF626F85))
@@ -47,7 +48,8 @@ internal fun SettingsCatalog(page:String, name:String, active:Boolean, hasKey:Bo
                         leadingIcon={ Icon(Icons.Default.Search,null) })
                     val info=mapOf("voice" to name, "profile" to "Kişilik, yüz ve cihaz belleği",
                         "session" to if(active) "Canlı · Kontroller ve yazılı komut" else "Ses ve ekran paylaşımı",
-                        "privacy" to if(access) "Erişilebilirlik açık" else "Erişilebilirlik kapalı",
+                        "camera" to "Ön ve arka kamera · Kuş takibi",
+                        "privacy" to if(access) "Ben miyim? · Erişilebilirlik açık" else "Ben miyim? · Erişilebilirlik kapalı",
                         "key" to if(hasKey) "Kayıtlı" else "Kurulum gerekli",
                         "updates" to if(update) "Yeni sürüm mevcut" else "Sürümü kontrol et",
                         "logs" to "Bağlantı ve işlem kayıtları")

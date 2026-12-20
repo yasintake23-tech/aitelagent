@@ -40,6 +40,10 @@ class MainActivity : ComponentActivity() {
     private var accessibility by mutableStateOf(false)
     private var permissionError by mutableStateOf("")
     private var learnDevice = false
+    private var lens by mutableStateOf(0)
+    private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) begin(true, true) else permissionError = "Kamera izni verilmedi. Ayarlardan kamera modunu kapatabilir veya izin verebilirsin."
+    }
     private var requestedShare = false
     private var requestedControl = false
     private val recordPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -54,6 +58,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         keys = LiveKeyStore(this)
+        lens = savedInstanceState?.getInt("lens") ?: 0
         hasKey = keys.load().isNotBlank()
         learnDevice = savedInstanceState?.getBoolean("learn") ?: false
         requestedShare = savedInstanceState?.getBoolean("share") ?: false
@@ -115,6 +120,9 @@ class MainActivity : ComponentActivity() {
                     lifecycle.addObserver(observer)
                     onDispose { lifecycle.removeObserver(observer) }
                 }
+                val vision = remember { getSharedPreferences("vision", MODE_PRIVATE) }
+                var guard by remember { mutableStateOf(vision.getBoolean("guard",false)) }
+                LaunchedEffect(guard) { if(guard) lens=1 }
                 var page by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("home") }
                 fun navigate(to: String) {
                     if (page == "voice") assistantName = preferences.name
@@ -205,7 +213,37 @@ class MainActivity : ComponentActivity() {
                             }) { Text("Adı kaydet") }
                             if (state.active) Text("Yeni ayarlar sonraki oturumda geçerli olur.")
                         }
+                        "camera" -> {
+                            Text("Başla ile seçtiğin kamera açılır. Görüntü yüzen panelde görünür ve ekranla birlikte Gemini’ye iletilir. Oturumu durdurunca kamera kapanır.")
+                            listOf("Kapalı","Ön kamera","Arka kamera").forEachIndexed { index, title ->
+                                Row(verticalAlignment=Alignment.CenterVertically) {
+                                    RadioButton(selected=lens==index,enabled=!state.active && !guard,onClick={lens=index})
+                                    Text(title)
+                                }
+                            }
+                            if (guard) Text("Ben miyim? açıkken ön kamera kullanılır.")
+                            Text("Örnek komut • Kuşumu 30 dakika izle. Kadrajdan çıkınca YouTube’da kuş sesi aç, dönünce duraklat.")
+                            Text("Önce kuşu net göster. Küçük veya örtülü kuşlar algılanamayabilir. Süreli kuş takibi bitince oturum kapanır. Diğer kullanımlarda kamerayı kapatmak için oturumu durdur.")
+                        }
                         "privacy" -> {
+                            var warning by remember { mutableStateOf("") }
+                            Text("Ben miyim? · Deneysel",fontWeight=FontWeight.Bold)
+                            Text("Otonom oturumda ön kamerayı açar. Yüzün yerel portreyle karşılaştırılır. Yüz yoksa komutlar engellenir. Tekrarlanan uyumsuzluk oturumu bitirir ve ekranı kilitlemeyi dener. Fotoğrafla yanıltılabilir veya seni yanlış tanıyabilir. Kilit açma yöntemini Android belirler.")
+                            Switch(checked=guard, enabled=!state.active,onCheckedChange={ enable ->
+                                warning = when {
+                                    enable && Build.VERSION.SDK_INT < 28 -> "Android 9 veya üzeri gerekir."
+                                    enable && !getSystemService(android.app.KeyguardManager::class.java).isDeviceSecure -> "Önce cihaz kilidi ayarla."
+                                    enable && keys.local("portrait")==null -> "Kayıtlı bir yüz portresi gerekiyor."
+                                    else -> ""
+                                }
+                                if(warning.isBlank()) {
+                                    guard=enable
+                                    vision.edit().putBoolean("guard",enable).apply()
+                                    lens=if(enable) 1 else 0
+                                }
+                            })
+                            if(warning.isNotEmpty()) Text(warning)
+                            HorizontalDivider()
                             Text(if (accessibility) "Erişilebilirlik servisi açık" else "Erişilebilirlik servisi kapalı")
                             OutlinedButton(onClick = { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
                                 Text("Erişilebilirlik ayarları")
@@ -310,6 +348,7 @@ class MainActivity : ComponentActivity() {
         accessibility = AiDeviceAccessibilityService.isAccessibilityEnabled(this)
     }
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putInt("lens", lens)
         outState.putBoolean("share", requestedShare)
         outState.putBoolean("control", requestedControl)
         outState.putBoolean("learn", learnDevice)
@@ -322,6 +361,18 @@ class MainActivity : ComponentActivity() {
             learnDevice = false
             permissionError = "Lumina erişilebilirlik iznini açıp dönün ve ana ekrandaki Başla düğmesine tekrar basın."
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); return
+        }
+        if (control && getSharedPreferences("vision", MODE_PRIVATE).getBoolean("guard", false)) {
+            if(keys.local("portrait")==null) {
+                permissionError="Portre yok. Güvenlik ve izinler bölümünde Ben miyim? ayarını kontrol et."
+                learnDevice=false
+                return
+            }
+            lens=1
+        }
+        if (control && lens!=0 && checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED) {
+            cameraPermission.launch(Manifest.permission.CAMERA)
+            return
         }
         requestedShare = share; requestedControl = control
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) continueStart()
@@ -337,6 +388,7 @@ class MainActivity : ComponentActivity() {
     private fun launchSession(data: Intent?) {
         val intent = Intent(this, GeminiLiveService::class.java).setAction(GeminiLiveService.START)
         .putExtra("learn_device", learnDevice && requestedControl && data != null)
+        .putExtra("lens", if(requestedControl && data!=null) lens else 0)
         .putExtra(GeminiLiveService.EXTRA_CONTROL, requestedControl && data != null)
         learnDevice = false
         if (data != null) intent.putExtra(GeminiLiveService.EXTRA_PROJECTION, data)
