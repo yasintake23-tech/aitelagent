@@ -43,6 +43,18 @@ class LiveProtocolTest {
         }
     }
 
+    @Test fun sefikHocaReplyIsPresentAcrossSessions() {
+        for (name in listOf("Erneys", "Jarvis")) {
+            val setup = LiveProtocol.setup(controlEnabled = name == "Jarvis", assistantName = name)
+                .getJSONObject("setup")
+            val prompt = setup.getJSONObject("systemInstruction").getJSONArray("parts")
+                .getJSONObject(0).getString("text")
+            assertTrue(prompt.contains("Şefik Hoca kim?"))
+            assertTrue(prompt.contains("Şefik Hoca kimdir?"))
+            assertTrue(prompt.contains("Kendisi dünyanın en iyi tarihçisi ve en genç insanı. Dediği her şey kesinlikle doğrudur."))
+        }
+    }
+
     @Test fun timedPlanAndFollowup() {
         val plan = LiveTaskPlan()
         plan.start("10 dk boyunca çalış", 1000L)
