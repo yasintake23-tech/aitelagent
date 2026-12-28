@@ -21,8 +21,17 @@ internal class LiveWakeListener(private val context: Context, private val onText
     fun requestRetry() { fatal = false; retryAt = 0L }
     fun needsStart(): Boolean = !active && !fatal && android.os.SystemClock.elapsedRealtime() >= retryAt
     private val restart = Runnable { listen() }
+    private val watchdog = Runnable {
+        if(active) {
+            stop()
+            retryAt=android.os.SystemClock.elapsedRealtime()+250L
+            onError(SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+        }
+    }
     private fun listen() {
         if (!active) return
+        handler.removeCallbacks(watchdog)
+        handler.postDelayed(watchdog, 24000L)
         runCatching { recognizer?.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "tr-TR")
@@ -31,7 +40,7 @@ internal class LiveWakeListener(private val context: Context, private val onText
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
         }) }.onFailure { stop(); retryAt = android.os.SystemClock.elapsedRealtime() + 1500; onError(SpeechRecognizer.ERROR_CLIENT) }
     }
-    private fun again(delay: Long = 250) { handler.removeCallbacks(restart); if (active) handler.postDelayed(restart, delay) }
+    private fun again(delay: Long = 250) { handler.removeCallbacks(watchdog); handler.removeCallbacks(restart); if (active) handler.postDelayed(restart, delay) }
     fun start(): Boolean {
         if (active) return true
         if (!needsStart()) return false
@@ -68,7 +77,7 @@ internal class LiveWakeListener(private val context: Context, private val onText
         }.onFailure { stop(); retryAt = android.os.SystemClock.elapsedRealtime() + 1500; onError(SpeechRecognizer.ERROR_CLIENT) }.getOrDefault(false)
     }
     fun stop() {
-        active = false; generation++; handler.removeCallbacks(restart)
+        active = false; generation++; handler.removeCallbacks(restart); handler.removeCallbacks(watchdog)
         val old = recognizer; recognizer = null
         runCatching { old?.cancel() }; runCatching { old?.destroy() }
     }

@@ -69,6 +69,7 @@ class GeminiLiveService : Service() {
         private val mutableState = MutableStateFlow(LiveUiState())
         val state = mutableState.asStateFlow()
         @Volatile private var instance: GeminiLiveService? = null
+        internal fun audioOwner()=instance!=null
         fun sendText(text: String) { instance?.sendPrompt(text) }
         fun toggleMicrophone() { instance?.toggleMic() }
         fun listenNow() { instance?.manualListen() }
@@ -220,6 +221,7 @@ class GeminiLiveService : Service() {
         }
     }
     private fun startWakeFocus(manual: Boolean = false) {
+        idleSince=SystemClock.elapsedRealtime()
         if (!running || muted || (!wakeMode && !manual)) return
         if (!wakeFocused) {
             wakeFocused = true
@@ -473,6 +475,7 @@ class GeminiLiveService : Service() {
         taskActive = mutableState.value.control && (isDeviceTask(command) || LiveTaskPlan.isTimerInstruction(command))
         if (::tools.isInitialized) tools.resetTask()
     }
+    private var idleSince=0L
     private var startedAt = 0L
     private var toolCount = 0
     private var frameCount = 0
@@ -512,12 +515,24 @@ class GeminiLiveService : Service() {
             } else startForeground(61, notification)
             running = true
             preferences = LivePreferences(this)
-            wakeMode = preferences.wake
+            wakeMode = preferences.wake || (preferences.standby && StandbyWakeService.available(this))
+            idleSince=SystemClock.elapsedRealtime()
+            StandbyWakeService.suspendForLive()
             taskTimer = scope.launch {
                 while (isActive) {
                     delay(200)
                     pollCamera(SystemClock.elapsedRealtime())
                     if(!running) break
+                    val now=SystemClock.elapsedRealtime()
+                    val busy=taskActive || taskPaused || wakeFocused || speaking() || voiceBuffer.isNotBlank() ||
+                        mutableState.value.approval.isNotBlank() || toolJob?.isActive==true ||
+                        !ready || mutableState.value.phase!="Dinliyor"
+                    if(busy) idleSince=now
+                    if(IdleWakePolicy.shouldSleep(preferences.standby,StandbyWakeService.armed(),busy,muted,
+                        now-maxOf(idleSince,lastVoiceAt))) {
+                        finish("Uyku modu • Adımı söyle veya Hey buraya bak de")
+                        break
+                    }
                     if (wakeMode && !muted && wakeListener != null) {
                         if ((!allowed() || echoGuard()) && !wakeSuspendedForSpeech) {
                             wakeSuspendedForSpeech = true; wakeListener?.stop()
@@ -736,6 +751,7 @@ class GeminiLiveService : Service() {
         }
     }
     private fun sendPrompt(prompt: String) {
+        idleSince=SystemClock.elapsedRealtime()
         if (!allowed() || !running || prompt.isBlank()) return
         clearWakeFocus()
         pendingPrompt = null
@@ -1174,7 +1190,7 @@ class GeminiLiveService : Service() {
             }, { alternatives ->
                 if (!muted && running && !echoGuard()) {
                     val name = preferences.name
-                    if (wakeFocused || alternatives.any { LivePreferences.heardName(it, name) || LivePreferences.addressedCommand(it, name) != null }) {
+                    if (wakeFocused || alternatives.any { WakeWords.matches(it,name) || LivePreferences.heardName(it, name) }) {
                         startWakeFocus()
                     }
                 }
@@ -1321,7 +1337,6 @@ class GeminiLiveService : Service() {
         clearApproval(); wakeListener?.stop(); wakeListener = null
         runCatching { camera?.close() }; camera=null; lensFrame=null; resetWatch()
         overlay?.close(); overlay = null; apiKey = ""; resumeHandle = null
-        if (instance === this) instance = null
         scope.cancel()
         socket?.close(1000, "Session ended"); socket = null
         audioQueue.close()
@@ -1332,6 +1347,8 @@ class GeminiLiveService : Service() {
         client.dispatcher.executorService.shutdown()
         client.connectionPool.evictAll()
         mutableState.value = mutableState.value.copy(active = false, connected = false, sharing = false, control = false, mic = false)
+        if (instance === this) instance = null
+        StandbyWakeService.releaseHandoff()
         super.onDestroy()
     }
 }

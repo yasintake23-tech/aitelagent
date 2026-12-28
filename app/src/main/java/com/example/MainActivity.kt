@@ -29,6 +29,8 @@ import androidx.compose.ui.unit.sp
 import com.example.live.GeminiLiveService
 import com.example.live.LiveKeyStore
 import com.example.live.LiveUpdater
+import com.example.live.StandbyWakeService
+import com.example.live.LivePreferences
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import com.example.service.AiDeviceAccessibilityService
@@ -41,18 +43,52 @@ class MainActivity : ComponentActivity() {
     private var permissionError by mutableStateOf("")
     private var startup by mutableStateOf("")
     private var launchGeneration = 0
+    private var wakeLaunch by mutableStateOf(false)
+    private var wakeFocusAfterConnect by mutableStateOf(false)
+    private val standbyPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if(granted) configureStandby(true) else permissionError="Arka plan uyandırma için mikrofon izni gerekli."
+    }
+    private fun configureStandby(enable:Boolean) {
+        val prefs=LivePreferences(this)
+        if(!enable) {
+            prefs.standby=false; StandbyWakeService.stop(this); return
+        }
+        if(!StandbyWakeService.available(this)) {
+            prefs.standby=false
+            permissionError="Cihazda çevrimdışı ses tanıma bulunamadı (Android 12+ gerekli)."
+            return
+        }
+        if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED) {
+            standbyPermission.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        prefs.standby=true
+        lifecycle.runOnceOnResume {
+            if(!StandbyWakeService.start(this)) prefs.standby=false
+        }
+    }
+    override fun onNewIntent(intent:Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        receiveWake()
+    }
+    private fun receiveWake() {
+        val token=intent.getStringExtra(StandbyWakeService.TOKEN) ?: return
+        intent.removeExtra(StandbyWakeService.TOKEN)
+        if(StandbyWakeService.consume(token)) wakeLaunch=true
+    }
     private fun startupLog(message: String) {
         runCatching { AgentLogStore.record(this, "INFO", "GeminiLive", message) }
     }
     private var learnDevice = false
     private var lens by mutableStateOf(0)
     private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) begin(true, true) else permissionError = "Kamera izni verilmedi. Ayarlardan kamera modunu kapatabilir veya izin verebilirsin."
+        if (granted) begin(true, true) else { wakeFocusAfterConnect=false; StandbyWakeService.releaseHandoff(); permissionError = "Kamera izni verilmedi. Ayarlardan kamera modunu kapatabilir veya izin verebilirsin." }
     }
     private var requestedShare = false
     private var requestedControl = false
     private val recordPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) continueStart() else { learnDevice = false; permissionError = "Canlı konuşma için mikrofon izni gerekli." }
+        if (granted) continueStart() else { learnDevice = false; wakeFocusAfterConnect=false; StandbyWakeService.releaseHandoff(); permissionError = "Canlı konuşma için mikrofon izni gerekli." }
     }
     private val capturePermission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val data = result.data
@@ -61,7 +97,7 @@ class MainActivity : ComponentActivity() {
             startupLog("Ekran paylaşımı onaylandı")
             launchSession(data)
         }
-        else { learnDevice = false; permissionError = "Ekran paylaşımı iptal edildi." }
+        else { learnDevice = false; wakeFocusAfterConnect=false; StandbyWakeService.releaseHandoff(); permissionError = "Ekran paylaşımı iptal edildi." }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -105,6 +141,15 @@ class MainActivity : ComponentActivity() {
                 val preferences = remember { com.example.live.LivePreferences(this@MainActivity) }
                 var assistantName by remember { mutableStateOf(preferences.name) }
                 var wakeEnabled by remember { mutableStateOf(preferences.wake) }
+                val standbyStatus by StandbyWakeService.status.collectAsState()
+                var standbyEnabled by remember { mutableStateOf(preferences.standby) }
+                LaunchedEffect(standbyStatus) { standbyEnabled=preferences.standby }
+                LaunchedEffect(wakeFocusAfterConnect,state.connected) {
+                    if(wakeFocusAfterConnect && state.connected) {
+                        wakeFocusAfterConnect=false
+                        GeminiLiveService.listenNow()
+                    }
+                }
                 var routineAllowed by remember { mutableStateOf(preferences.routineAutoApproval) }
                 var showLogs by remember { mutableStateOf(false) }
                 val updateScope = rememberCoroutineScope()
@@ -175,6 +220,17 @@ class MainActivity : ComponentActivity() {
                 }
                 fun back() = navigate(if (page == "menu") "home" else "menu")
                 androidx.activity.compose.BackHandler(page != "home") { back() }
+                LaunchedEffect(wakeLaunch) {
+                    if(wakeLaunch) {
+                        wakeLaunch=false
+                        if(state.active) GeminiLiveService.listenNow()
+                        else if(hasKey) {
+                            page="home"
+                            wakeFocusAfterConnect=true
+                            begin(true,true)
+                        } else navigate("key")
+                    }
+                }
                 if (page == "home") {
                     EyeHome(state, permissionError.ifBlank { startup }, {
                         navigate(if (state.approval.isNotBlank()) "session" else "menu")
@@ -248,7 +304,23 @@ class MainActivity : ComponentActivity() {
                                 Text("Adıyla seslen", Modifier.weight(1f))
                                 Switch(checked = wakeEnabled, onCheckedChange = { wakeEnabled = it; preferences.wake = it })
                             }
-                            Text("Açıkken cihaz içi Türkçe konuşma tanıma gerekir. Yalnızca adıyla başlayan komutlar Gemini'ye iletilir.", fontSize = 12.sp)
+                            Text("Açıkken cihaz içi Türkçe konuşma tanıma gerekir. Adınla veya Hey buraya bak diyerek seslen.", fontSize = 12.sp)
+                            HorizontalDivider()
+                            Text("Arka planda uyandırma",fontWeight=FontWeight.Bold)
+                            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                                Text("Her zaman hazır ol",Modifier.weight(1f))
+                                Switch(checked=standbyEnabled,onCheckedChange={
+                                    configureStandby(it)
+                                    standbyEnabled=preferences.standby
+                                })
+                            }
+                            Text(standbyStatus,fontSize=13.sp)
+                            Text("90 saniye görev ve konuşma olmadığında canlı oturum kapanır. Cihaz içi tanıma mikrofonu kullanarak yalnızca uyandırma sözcüklerini bekler. Ses Gemini’ye gönderilmez. Yeniden uyandığında Android ekran paylaşımı onayı gerekir. Beklemeyi bildirimden kapatabilirsin.",fontSize=12.sp)
+                            if(permissionError.isNotBlank()) Text(permissionError,color=MaterialTheme.colorScheme.error)
+                            TextButton(onClick={
+                                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    android.net.Uri.parse("package:"+packageName)))
+                            }) { Text("Pil ve bildirim ayarları") }
                             Button(enabled = assistantName.isNotBlank(), onClick = {
                                 preferences.name = assistantName
                                 assistantName = preferences.name
@@ -397,6 +469,10 @@ class MainActivity : ComponentActivity() {
     }
     override fun onResume() {
         super.onResume()
+        receiveWake()
+        if(LivePreferences(this).standby && getSharedPreferences("first_boot",MODE_PRIVATE).getBoolean("cinematic_v3",false)) {
+            lifecycle.runOnceOnResume { StandbyWakeService.start(this) }
+        }
         accessibility = AiDeviceAccessibilityService.isAccessibilityEnabled(this)
     }
     override fun onSaveInstanceState(outState: Bundle) {
@@ -474,6 +550,7 @@ class MainActivity : ComponentActivity() {
             startup = ""
             return
         }
+        StandbyWakeService.suspendForLive()
         val intent = Intent(this, GeminiLiveService::class.java).setAction(GeminiLiveService.START)
         .putExtra("learn_device", learnDevice && requestedControl && data != null)
         .putExtra("lens", if(requestedControl && data!=null) lens else 0)

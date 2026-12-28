@@ -69,6 +69,10 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
+        <service android:name=".live.StandbyWakeService"
+            android:foregroundServiceType="microphone"
+            android:exported="false" />
+
         <service android:name=".live.GeminiLiveService"
             android:foregroundServiceType="microphone|mediaProjection|camera"
             android:exported="false" />

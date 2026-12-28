@@ -10,6 +10,9 @@ internal class LivePreferences(context: Context) {
     var wake: Boolean
         get() = prefs.getBoolean("wake", false)
         set(value) { prefs.edit().putBoolean("wake", value).apply() }
+    var standby: Boolean
+        get() = prefs.getBoolean("standby_wake", false)
+        set(value) { prefs.edit().putBoolean("standby_wake", value).apply() }
     var routineAutoApproval: Boolean
         get() = prefs.getBoolean("routine_auto_approval", false)
         set(value) { prefs.edit().putBoolean("routine_auto_approval", value).apply() }
@@ -31,6 +34,7 @@ internal class LivePreferences(context: Context) {
             }
         }
         fun addressedCommand(text: String, name: String): String? =
+            WakeWords.aliasCommand(text) ?:
             command(text, name) ?: command(text.replaceFirst(Regex("(?i)^\\s*(hey|alo|ey|şimdi|lütfen)[\\s,]+"), ""), name)
         fun command(text: String, name: String): String? {
             val words = Regex("[\\p{L}\\p{N}]+").findAll(text).toList()
