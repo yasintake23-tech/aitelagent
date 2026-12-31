@@ -15,7 +15,8 @@ internal enum class Reaction {
 internal fun reaction(s:LiveUiState):Reaction = when {
     !s.connected -> Reaction.OFFLINE
     s.approval.isNotEmpty() -> Reaction.WAIT
-    s.userFocus -> Reaction.LISTEN
+    s.userFocus && s.phase=="Dinliyor" -> Reaction.LISTEN
+    s.phase=="Adımla seslen" || s.phase=="Mikrofon hazırlanıyor" -> Reaction.QUIET
     s.phase=="Konuşuyor" -> Reaction.TALK
     s.status=="Görev tamamlandı" && s.phase=="Dinliyor" -> Reaction.WIN
     s.failedAttempts>=3 -> Reaction.ANGRY
@@ -60,7 +61,7 @@ internal class LiveOrb(context: Context) : View(context) {
         val t=(now%600000L)/1000f*speed
         val frame=(elapsed*speed/(if(current==Reaction.WIN) .84f else 2.3f)).toInt()%4
         drawFace(canvas,current,frame,t)
-        postInvalidateDelayed(33L)
+        postInvalidateDelayed(if (current == Reaction.WORK || current == Reaction.TALK) 42L else 66L)
     }
     private fun drawFace(c:Canvas,r:Reaction,k:Int,t:Float) {
         val wave=sin(t*5f)

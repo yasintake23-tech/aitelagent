@@ -166,29 +166,30 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         wm.addView(panel, params); shown = true
         panel.post { measureBounds() }
     }
+    private fun setTextIfChanged(view: android.widget.TextView, text: String) { if (view.text.toString() != text) view.text = text }
     fun update(state: LiveUiState) {
-        listen.text = if (state.userFocus) "Dinliyorum…" else "Beni dinle"
-        status.text = when {
+        setTextIfChanged(listen, if (state.userFocus && state.phase == "Dinliyor") "Dinliyorum…" else "Beni dinle")
+        setTextIfChanged(status, when {
             state.status.contains("ses tanıma kullanılamıyor") -> "Ses tanıma yok"
             state.approval.isNotBlank() -> "Onaylıyor musunuz?"
-            state.waitReason.isNotBlank() -> "Dinliyorum • " + state.waitReason
-            state.userFocus || state.status.contains("seni dinliyor •") -> "Seni dinliyorum"
+            state.phase == "Dinliyor" && state.waitReason.isNotBlank() -> "Dinliyorum • " + state.waitReason
+            state.phase == "Dinliyor" && state.userFocus -> "Seni dinliyorum"
             else -> state.phase
-        }
-        approvalText.text = state.approval
+        })
+        setTextIfChanged(approvalText, state.approval)
         val desiredWidth = dp(if (state.approval.isNotBlank()) 230 else 112)
         if (params.width != desiredWidth) { params.width = desiredWidth; if (shown) runCatching { wm.updateViewLayout(panel, params) } }
         timer.visibility = if (state.remaining > 0) View.VISIBLE else View.GONE
-        timer.text = "%02d:%02d".format(state.remaining / 60, state.remaining % 60)
+        if (state.remaining > 0) setTextIfChanged(timer, "%02d:%02d".format(state.remaining / 60, state.remaining % 60))
         step.visibility = if (state.planProgress.isNotBlank() || state.taskStep.isNotBlank()) View.VISIBLE else View.GONE
-        step.text = listOf(state.planProgress, state.taskStep).filter { it.isNotBlank() }.joinToString("\n")
+        setTextIfChanged(step, listOf(state.planProgress, state.taskStep).filter { it.isNotBlank() }.joinToString("\n"))
         approvalText.visibility = if (state.approval.isNotBlank()) View.VISIBLE else View.GONE
         approvalRow.visibility = approvalText.visibility
         yes.isEnabled = state.phase != "Uyguluyor"
         no.isEnabled = yes.isEnabled
         orb.react(state)
-        mic.text = if (state.mic) "Mik ✓" else "Mik —"
-        sound.text = if (state.speaker) "Ses ✓" else "Ses —"
+        setTextIfChanged(mic, if (state.mic) "Mik ✓" else "Mik —")
+        setTextIfChanged(sound, if (state.speaker) "Ses ✓" else "Ses —")
     }
     fun close() {
         if (shown) runCatching { wm.removeViewImmediate(panel) }

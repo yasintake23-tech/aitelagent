@@ -116,15 +116,15 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
             !listOf("password", "parola", "şifre", "otp", "pin", "card_number", "cvv").any {
                 ((node.viewIdResourceName ?: "") + " " + (node.contentDescription ?: "")).contains(it, true)
             }
-    private fun appMatches(query: String): List<android.content.pm.ResolveInfo> {
+    private suspend fun appMatches(query: String): List<android.content.pm.ResolveInfo> = withContext(Dispatchers.IO) {
         val normalized = query.trim().lowercase(Locale("tr", "TR"))
         val pm = context.packageManager
         val apps = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
             .distinctBy { it.activityInfo.packageName }
         val exact = apps.filter { it.loadLabel(pm).toString().lowercase(Locale("tr", "TR")) == normalized ||
             it.activityInfo.packageName.equals(query.trim(), true) }
-        if (exact.isNotEmpty()) return exact
-        return apps.filter { normalized.isBlank() || it.loadLabel(pm).toString().lowercase(Locale("tr", "TR")).contains(normalized) ||
+        if (exact.isNotEmpty()) return@withContext exact
+        apps.filter { normalized.isBlank() || it.loadLabel(pm).toString().lowercase(Locale("tr", "TR")).contains(normalized) ||
             it.activityInfo.packageName.contains(query.trim(), true) }
     }
     private fun blocked(message: String): JSONObject {
@@ -220,11 +220,13 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
                 withTimeoutOrNull(1800) { while (frameAt() <= lastGestureAt) delay(80) }
             return@withContext summary(svc.inspectCurrentScreen())
         }
-        if (name == "list_apps") return@withContext json("ok" to true, "apps" to JSONArray().apply {
-            appMatches(args.optString("query")).take(60).forEach {
-                put(json("name" to it.loadLabel(context.packageManager).toString(), "package" to it.activityInfo.packageName))
-            }
-        })
+        if (name == "list_apps") return@withContext withContext(Dispatchers.IO) {
+            json("ok" to true, "apps" to JSONArray().apply {
+                appMatches(args.optString("query")).take(60).forEach {
+                    put(json("name" to it.loadLabel(context.packageManager).toString(), "package" to it.activityInfo.packageName))
+                }
+            })
+        }
         val direction = args.optString("direction").trim().lowercase(Locale.ROOT)
         if (name == "navigate" && direction in setOf("home", "back", "recents", "notifications", "quick_settings")) {
             LiveFinger.close()
@@ -400,7 +402,8 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
                 val query = args.optString("app_name").trim()
                 val pm = context.packageManager
                 val matches = appMatches(query)
-                val match = matches.singleOrNull() ?: return@withContext json("ok" to false, "error" to "Uygulama adı bulunamadı veya belirsiz; list_apps ile ara.", "candidates" to JSONArray(matches.take(10).map { it.loadLabel(pm).toString() }))
+                val match = matches.singleOrNull() ?: return@withContext json("ok" to false, "error" to "Uygulama adı bulunamadı veya belirsiz; list_apps ile ara.", "candidates" to withContext(Dispatchers.IO) { JSONArray(matches.take(10).map { it.loadLabel(pm).toString() }) })
+                if (!enabled()) return@withContext blocked("Kontrol kapatıldı.")
                 val pkg = match.activityInfo.packageName
                 expectedPackage = pkg
                 if (pkg == context.packageName || listOf("bank", "wallet", "authenticator", "password").any { pkg.contains(it, true) })

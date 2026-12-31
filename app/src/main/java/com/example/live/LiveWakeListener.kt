@@ -15,6 +15,8 @@ internal class LiveWakeListener(private val context: Context, private val onText
     private val handler = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
     private var active = false
+    private var listening = false
+    fun isListening(): Boolean = active && listening
     private var generation = 0L
     private var fatal = false
     private var retryAt = 0L
@@ -30,6 +32,7 @@ internal class LiveWakeListener(private val context: Context, private val onText
     }
     private fun listen() {
         if (!active) return
+        listening = false
         handler.removeCallbacks(watchdog)
         handler.postDelayed(watchdog, 24000L)
         runCatching { recognizer?.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -40,7 +43,7 @@ internal class LiveWakeListener(private val context: Context, private val onText
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
         }) }.onFailure { stop(); retryAt = android.os.SystemClock.elapsedRealtime() + 1500; onError(SpeechRecognizer.ERROR_CLIENT) }
     }
-    private fun again(delay: Long = 250) { handler.removeCallbacks(watchdog); handler.removeCallbacks(restart); if (active) handler.postDelayed(restart, delay) }
+    private fun again(delay: Long = 120) { handler.removeCallbacks(watchdog); handler.removeCallbacks(restart); if (active) handler.postDelayed(restart, delay) }
     fun start(): Boolean {
         if (active) return true
         if (!needsStart()) return false
@@ -49,21 +52,23 @@ internal class LiveWakeListener(private val context: Context, private val onText
         return runCatching {
             recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(context).apply {
                 setRecognitionListener(object : RecognitionListener {
-                    override fun onReadyForSpeech(params: Bundle?) { if (active && token == generation) onReady() }
+                    override fun onReadyForSpeech(params: Bundle?) { if (active && token == generation) { listening = true; onReady() } }
                     override fun onBeginningOfSpeech() {}
                     override fun onRmsChanged(rmsdB: Float) {}
                     override fun onBufferReceived(buffer: ByteArray?) {}
-                    override fun onEndOfSpeech() {}
+                    override fun onEndOfSpeech() { if (active && token == generation) listening = false }
                     override fun onError(error: Int) {
                         if (!active || token != generation) return
+                        listening = false
                         if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS || error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) {
                             fatal = true; stop(); this@LiveWakeListener.onError(error)
                         } else if (error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_AUDIO) {
                             stop(); retryAt = android.os.SystemClock.elapsedRealtime() + 1000L
-                        } else again(350)
+                        } else again(200)
                     }
                     override fun onResults(results: Bundle?) {
                         if (!active || token != generation) return
+                        listening = false
                         if (active) results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.takeIf { it.isNotEmpty() }?.let(onText)
                         again()
                     }
@@ -77,7 +82,7 @@ internal class LiveWakeListener(private val context: Context, private val onText
         }.onFailure { stop(); retryAt = android.os.SystemClock.elapsedRealtime() + 1500; onError(SpeechRecognizer.ERROR_CLIENT) }.getOrDefault(false)
     }
     fun stop() {
-        active = false; generation++; handler.removeCallbacks(restart); handler.removeCallbacks(watchdog)
+        active = false; listening = false; generation++; handler.removeCallbacks(restart); handler.removeCallbacks(watchdog)
         val old = recognizer; recognizer = null
         runCatching { old?.cancel() }; runCatching { old?.destroy() }
     }
