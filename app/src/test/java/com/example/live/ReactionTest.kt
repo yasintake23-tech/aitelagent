@@ -27,4 +27,11 @@ class ReactionTest {
         assertEquals(Reaction.THINK, reaction(base.copy(phase="Düşünüyor")))
         assertEquals(Reaction.TALK, reaction(base.copy(phase="Konuşuyor",mic=false)))
     }
+
+    @Test fun silentAndPushToTalkBehaveAsExpected() {
+        val silent = base.copy(silentMode=true, mic=false, speaker=false, phase="Sessiz")
+        assertEquals(Reaction.QUIET, reaction(silent))
+        assertEquals(Reaction.LISTEN, reaction(silent.copy(pushToTalk=true, mic=true, failedAttempts=2)))
+        assertEquals(Reaction.OFFLINE, reaction(silent.copy(connected=false, pushToTalk=true)))
+    }
 }

@@ -57,7 +57,8 @@ data class LiveUiState(
     val active: Boolean = false, val connected: Boolean = false,
     val sharing: Boolean = false, val control: Boolean = false,
     val mic: Boolean = false, val speaker: Boolean = true, val phase: String = "Hazır", val status: String = "Hazır",
-    val userText: String = "", val assistantText: String = "", val approval: String = "", val taskStep: String = "", val remaining: Long = 0, val planProgress: String = "", val userFocus: Boolean = false, val waitReason: String = "", val failedAttempts: Int = 0
+    val userText: String = "", val assistantText: String = "", val approval: String = "", val taskStep: String = "", val remaining: Long = 0, val planProgress: String = "", val userFocus: Boolean = false, val waitReason: String = "", val failedAttempts: Int = 0,
+    val silentMode: Boolean = false, val pushToTalk: Boolean = false, val subtitle: String = ""
 )
 
 class GeminiLiveService : Service() {
@@ -74,6 +75,9 @@ class GeminiLiveService : Service() {
         fun toggleMicrophone() { instance?.toggleMic() }
         fun listenNow() { instance?.manualListen() }
         fun toggleSpeaker() { instance?.toggleSound() }
+        fun toggleSilentMode() { instance?.toggleSilent() }
+        fun pushToTalkBegin() { instance?.beginPushToTalk() }
+        fun pushToTalkEnd() { instance?.endPushToTalk() }
         fun stopLive() { instance?.finish("Oturum durduruldu") }
         fun confirmAction(approved: Boolean) { instance?.resolveApproval(approved) }
     }
@@ -87,6 +91,11 @@ class GeminiLiveService : Service() {
     @Volatile private var ready = false
     @Volatile private var muted = false
     @Volatile private var speakerMuted = false
+    @Volatile private var silentMode = false
+    @Volatile private var pttActive = false
+    @Volatile private var pttAwaitingTranscriptUntil = 0L
+    private var pttEndJob: Job? = null
+    private var pttReMuteAfterTurn = false
     private var camera:CameraWatch?=null
     @Volatile private var guarded=false
     @Volatile private var trustedUntil=0L
@@ -222,6 +231,8 @@ class GeminiLiveService : Service() {
             mutableState.value.approval.isNotBlank() || awaitingBird || localNavigationEpoch != null) return
         val phase = when {
             !ready -> "Bağlanıyor"
+            pttActive -> "Dinliyor"
+            silentMode && muted -> "Sessiz"
             muted -> "Mikrofon kapalı"
             wakeMode && wakeListener?.isListening() != true -> "Mikrofon hazırlanıyor"
             !wakeMode && !pcmReady -> "Mikrofon hazırlanıyor"
@@ -373,7 +384,8 @@ class GeminiLiveService : Service() {
         acceptCommand(command)
         if (runDirectNavigation(command, previouslyActive)) return true
         if (!taskActive) responseWatch.begin(command, SystemClock.elapsedRealtime())
-        mutableState.value = mutableState.value.copy(userText = command, assistantText = "", phase = "Düşünüyor", status = "Komut alındı")
+        pttAwaitingTranscriptUntil = 0L
+        mutableState.value = mutableState.value.copy(userText = command, assistantText = "", subtitle = "", phase = "Düşünüyor", status = "Komut alındı")
         log("Sesli kullanıcı komutu görev akışına alındı")
         return false
     }
@@ -813,11 +825,137 @@ class GeminiLiveService : Service() {
         val previouslyActive = taskActive && !taskFinished
         acceptCommand(value)
         if (runDirectNavigation(value, previouslyActive)) return
-        mutableState.value = mutableState.value.copy(userText = value, assistantText = "", phase = "Düşünüyor", status = if (taskActive) "Görev başlatılıyor…" else "Gemini düşünüyor…")
+        mutableState.value = mutableState.value.copy(userText = value, assistantText = "", subtitle = "", phase = "Düşünüyor", status = if (taskActive) "Görev başlatılıyor…" else "Gemini düşünüyor…")
+        if (pttReMuteAfterTurn && silentMode && !pttActive) {
+            pttReMuteAfterTurn = false
+            muted = true
+            if (wakeMode) { wakeListener?.stop(); wakeSuspendedForSpeech = false }
+            mutableState.value = mutableState.value.copy(mic = false)
+        }
         newTurn = false
         if (!taskActive) responseWatch.begin(value, SystemClock.elapsedRealtime())
         if (!ready) { if (taskActive) resumePending = true else pendingPrompt = value; return }
         if (!send(LiveProtocol.text(if (taskActive) continuationText() else value))) { if (!taskActive) pendingPrompt = value; reconnect("Kullanıcı komutu gönderilemedi") }
+    }
+    private fun toggleSilent() {
+        if (!running) return
+        silentMode = !silentMode
+        pttEndJob?.cancel()
+        pttActive = false
+        pttAwaitingTranscriptUntil = 0L
+        pttReMuteAfterTurn = false
+        if (silentMode) {
+            speakerMuted = true
+            playback?.setVolume(0f)
+            drainPlayback()
+            muted = true
+            if (wakeMode) { wakeListener?.stop(); wakeSuspendedForSpeech = false }
+            if (wakeFocused) clearWakeFocus()
+            mutableState.value = mutableState.value.copy(
+                silentMode = true,
+                speaker = false,
+                mic = false,
+                pushToTalk = false,
+                phase = "Sessiz",
+                status = "Sessiz mod • Yüze basılı tut"
+            )
+            if (ready) send(json("realtimeInput" to json("audioStreamEnd" to true)))
+        } else {
+            speakerMuted = false
+            playback?.setVolume(1f)
+            muted = false
+            if (wakeMode) {
+                wakeListener?.requestRetry()
+                if (!echoGuard() && wakeListener?.needsStart() == true) wakeListener?.start()
+            }
+            mutableState.value = mutableState.value.copy(
+                silentMode = false,
+                speaker = true,
+                mic = true,
+                pushToTalk = false,
+                subtitle = "",
+                status = "Sesli mod açıldı"
+            )
+            refreshListening()
+        }
+    }
+    private fun beginPushToTalk() {
+        if (!running) return
+        pttEndJob?.cancel()
+        pttActive = true
+        pttAwaitingTranscriptUntil = 0L
+        pttReMuteAfterTurn = silentMode || muted
+        muted = false
+        voiceBuffer = ""; approvalVoice = ""; newTurn = true
+        if (taskActive && !taskFinished) taskPaused = true
+        drainPlayback()
+        holdForUser = true
+        startWakeFocus(manual = true)
+        wakeAwaitingCommand = true
+        mutableState.value = mutableState.value.copy(
+            mic = true,
+            pushToTalk = true,
+            userText = "",
+            subtitle = "",
+            phase = "Dinliyor",
+            status = "Dinliyorum… bırakınca gönderilir"
+        )
+        if (wakeMode) {
+            wakeListener?.requestRetry()
+            if (!echoGuard() && wakeListener?.needsStart() == true) wakeListener?.start()
+        }
+    }
+    private fun endPushToTalk() {
+        if (!pttActive) return
+        pttActive = false
+        mutableState.value = mutableState.value.copy(pushToTalk = false)
+        if (!running) return
+        pttEndJob?.cancel()
+        if (wakeMode) {
+            pttEndJob = scope.launch {
+                delay(4000L)
+                if (!running || pttActive) return@launch
+                if (silentMode && pttReMuteAfterTurn) {
+                    pttReMuteAfterTurn = false
+                    muted = true
+                    wakeListener?.stop(); wakeSuspendedForSpeech = false
+                    clearWakeFocus()
+                    mutableState.value = mutableState.value.copy(mic = false, phase = "Sessiz", status = "Sessiz mod • Yüze basılı tut")
+                }
+            }
+            return
+        }
+        val windowMs = 4500L
+        pttAwaitingTranscriptUntil = SystemClock.elapsedRealtime() + windowMs
+        pttEndJob = scope.launch {
+            delay(220L)
+            if (!running || pttActive) return@launch
+            if (ready) send(json("realtimeInput" to json("audioStreamEnd" to true)))
+            if (silentMode && pttReMuteAfterTurn) {
+                muted = true
+                pttReMuteAfterTurn = false
+            }
+            if (wakeFocused) clearWakeFocus()
+            if (taskPaused && voiceBuffer.isBlank()) taskPaused = false
+            val awaiting = voiceBuffer.isNotBlank()
+            mutableState.value = mutableState.value.copy(
+                mic = !muted,
+                phase = when {
+                    awaiting -> "Düşünüyor"
+                    silentMode -> "Sessiz"
+                    else -> "Dinliyor"
+                },
+                status = when {
+                    awaiting -> "Yanıt bekleniyor…"
+                    silentMode -> "Sessiz mod • Yüze basılı tut"
+                    else -> "Dinliyor"
+                }
+            )
+            delay(windowMs)
+            if (running && !pttActive && SystemClock.elapsedRealtime() >= pttAwaitingTranscriptUntil) {
+                pttAwaitingTranscriptUntil = 0L
+            }
+        }
     }
     private fun toggleMic() {
         if (!running) return
@@ -835,7 +973,8 @@ class GeminiLiveService : Service() {
         speakerMuted = !speakerMuted
         playback?.setVolume(if (speakerMuted) 0f else 1f)
         if (speakerMuted) drainPlayback()
-        mutableState.value = mutableState.value.copy(speaker = !speakerMuted)
+        if (!speakerMuted && silentMode) silentMode = false
+        mutableState.value = mutableState.value.copy(speaker = !speakerMuted, silentMode = silentMode)
     }
     private fun drainPlayback() {
         val wasAudible = echoGuard()
@@ -924,7 +1063,8 @@ class GeminiLiveService : Service() {
             }
             val transcription = content.optJSONObject("inputTranscription")
             val input = transcription?.optString("text").orEmpty()
-            if (allowed() && !wakeMode && !muted && input.isNotBlank() && !approvalResolving && (!echoGuard() || voiceBuffer.isNotBlank())) {
+            val acceptingInput = !muted || pttActive || SystemClock.elapsedRealtime() < pttAwaitingTranscriptUntil
+            if (allowed() && !wakeMode && acceptingInput && input.isNotBlank() && !approvalResolving && (!echoGuard() || voiceBuffer.isNotBlank())) {
                 lastVoiceAt = SystemClock.elapsedRealtime()
                 if (wakeFocused) wakeArmedUntil = lastVoiceAt + 12000L
                 if (mutableState.value.approval.isNotBlank()) {
@@ -935,7 +1075,7 @@ class GeminiLiveService : Service() {
                     mutableState.value = mutableState.value.copy(userText = voiceBuffer, phase = "Dinliyor", status = "Kullanıcı konuşuyor…")
                 }
             }
-            if (!wakeMode && !muted && transcription?.optBoolean("finished") == true) {
+            if (!wakeMode && acceptingInput && transcription?.optBoolean("finished") == true) {
                 if (mutableState.value.approval.isNotBlank()) {
                     val decision = LiveActionPolicy.decision(approvalVoice)
                     val spoken = approvalVoice.trim()
@@ -951,7 +1091,12 @@ class GeminiLiveService : Service() {
             if (output.isNotBlank() && !wakeFocused && !taskPaused && localNavigationEpoch != taskEpoch && closedTaskEpoch != taskEpoch) {
                 responseWatch.clear(); pendingPrompt = null
                 turnOutput = (turnOutput + output).takeLast(2000)
-                mutableState.value = mutableState.value.copy(assistantText = (mutableState.value.assistantText + output).takeLast(6000), phase = if (speakerMuted) "Dinliyor" else "Konuşuyor", status = if (speakerMuted) "Yanıt alındı" else "Gemini konuşuyor…")
+                mutableState.value = mutableState.value.copy(
+                    assistantText = (mutableState.value.assistantText + output).takeLast(6000),
+                    subtitle = turnOutput.trim().takeLast(260),
+                    phase = if (speakerMuted) (if (silentMode) "Sessiz" else "Dinliyor") else "Konuşuyor",
+                    status = if (silentMode) "Altyazı" else if (speakerMuted) "Yanıt alındı" else "Gemini konuşuyor…"
+                )
             }
             val parts = content.optJSONObject("modelTurn")?.optJSONArray("parts")
             if (parts != null) for (i in 0 until parts.length()) {
@@ -971,7 +1116,7 @@ class GeminiLiveService : Service() {
                 val completedOutput = turnOutput; turnOutput = ""
                 if (awaitingBird || wakeFocused || taskPaused) {
                     // The user owns the turn; suppress automatic continuations and status changes.
-                    mutableState.value = mutableState.value.copy(phase = "Dinliyor")
+                    mutableState.value = mutableState.value.copy(phase = if (silentMode && muted && !pttActive) "Sessiz" else "Dinliyor")
                 } else if (localNavigationEpoch == taskEpoch || closedTaskEpoch == taskEpoch) {
                     // Explicit local command is executing; do not start a competing model turn.
                 } else if (mutableState.value.approval.isNotBlank() || approvalResolving) {
@@ -1280,7 +1425,7 @@ class GeminiLiveService : Service() {
                         if (n < 0) error("AudioRecord read: $n")
                         if (n == 0) { delay(20); continue }
                         if (SystemClock.elapsedRealtime() - started > 10000L) failures = 0
-                        if (allowed() && !muted && ready && !echoGuard() && (socket?.queueSize() ?: 0) < 300000) {
+                        if (allowed() && (!muted || pttActive) && ready && !echoGuard() && (socket?.queueSize() ?: 0) < 300000) {
                             send(LiveProtocol.media("audio", "audio/pcm;rate=16000", Base64.encodeToString(buffer, 0, n, Base64.NO_WRAP)))
                         }
                     }
@@ -1410,14 +1555,16 @@ class GeminiLiveService : Service() {
     private fun finish(status: String) {
         if (running) log(status + "; araç=" + toolCount + "; kare=" + frameCount)
         running = false; ready = false; projectionActive = false
+        pttEndJob?.cancel(); pttActive = false; silentMode = false; pttAwaitingTranscriptUntil = 0L; pttReMuteAfterTurn = false
         clearApproval(); wakeListener?.stop(); wakeListener = null
         runCatching { camera?.close() }; camera=null; lensFrame=null; resetWatch()
         overlay?.close(); overlay = null
-        mutableState.value = mutableState.value.copy(active = false, connected = false, sharing = false, control = false, mic = false, status = status, planProgress="", taskStep="", remaining=0, waitReason="", failedAttempts=0)
+        mutableState.value = mutableState.value.copy(active = false, connected = false, sharing = false, control = false, mic = false, status = status, planProgress="", taskStep="", remaining=0, waitReason="", failedAttempts=0, silentMode = false, pushToTalk = false, subtitle = "")
         stopSelf()
     }
     override fun onDestroy() {
         running = false; ready = false; projectionActive = false
+        pttEndJob?.cancel(); pttActive = false; silentMode = false; pttAwaitingTranscriptUntil = 0L; pttReMuteAfterTurn = false
         clearApproval(); wakeListener?.stop(); wakeListener = null
         runCatching { camera?.close() }; camera=null; lensFrame=null; resetWatch()
         overlay?.close(); overlay = null; apiKey = ""; resumeHandle = null
@@ -1430,7 +1577,7 @@ class GeminiLiveService : Service() {
         captureThread?.quitSafely()
         client.dispatcher.executorService.shutdown()
         client.connectionPool.evictAll()
-        mutableState.value = mutableState.value.copy(active = false, connected = false, sharing = false, control = false, mic = false)
+        mutableState.value = mutableState.value.copy(active = false, connected = false, sharing = false, control = false, mic = false, silentMode = false, pushToTalk = false, subtitle = "")
         if (instance === this) instance = null
         StandbyWakeService.releaseHandoff()
         super.onDestroy()

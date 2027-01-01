@@ -12,236 +12,547 @@ internal enum class Reaction {
     LISTEN, THINK, WORK, STRAIN, CONFUSED, ANGRY, TALK, WIN, WAIT, OFFLINE, QUIET
 }
 
-internal fun reaction(s:LiveUiState):Reaction = when {
+internal fun reaction(s: LiveUiState): Reaction = when {
     !s.connected -> Reaction.OFFLINE
     s.approval.isNotEmpty() -> Reaction.WAIT
-    s.userFocus && s.phase=="Dinliyor" -> Reaction.LISTEN
-    s.phase=="Adımla seslen" || s.phase=="Mikrofon hazırlanıyor" -> Reaction.QUIET
-    s.phase=="Konuşuyor" -> Reaction.TALK
-    s.status=="Görev tamamlandı" && s.phase=="Dinliyor" -> Reaction.WIN
-    s.failedAttempts>=3 -> Reaction.ANGRY
-    s.failedAttempts>=2 || s.status.contains("başarısız") -> Reaction.CONFUSED
+    s.pushToTalk -> Reaction.LISTEN
+    s.userFocus && s.phase == "Dinliyor" -> Reaction.LISTEN
+    s.phase == "Adımla seslen" || s.phase == "Mikrofon hazırlanıyor" || s.phase == "Sessiz" -> Reaction.QUIET
+    s.phase == "Konuşuyor" -> Reaction.TALK
+    s.status == "Görev tamamlandı" && s.phase == "Dinliyor" -> Reaction.WIN
+    s.failedAttempts >= 3 -> Reaction.ANGRY
+    s.failedAttempts >= 2 || s.status.contains("başarısız") -> Reaction.CONFUSED
     s.waitReason.isNotBlank() -> Reaction.WAIT
-    s.failedAttempts==1 && s.phase in listOf("Düşünüyor","Uyguluyor") -> Reaction.STRAIN
-    s.phase=="Düşünüyor" -> Reaction.THINK
-    s.phase=="Uyguluyor" -> Reaction.WORK
+    s.failedAttempts == 1 && s.phase in listOf("Düşünüyor", "Uyguluyor") -> Reaction.STRAIN
+    s.phase == "Düşünüyor" -> Reaction.THINK
+    s.phase == "Uyguluyor" -> Reaction.WORK
     !s.mic -> Reaction.QUIET
     else -> Reaction.LISTEN
 }
 
+/**
+ * Circular, smooth, animated inspecting face for the floating assistant overlay.
+ * Eyes smoothly dart and inspect the screen during thinking/working, lock on the
+ * user while push-to-talk is held, and switch to a calm amber halo in silent mode.
+ */
 internal class LiveOrb(context: Context) : View(context) {
-    private val mood = context.profile().getInt("tone",0).coerceIn(0,5)
-    private val ink=0xFF171C30.toInt()
-    private val white=Color.WHITE
-    private val blue=0xFF357EFF.toInt()
-    private val red=0xFFFF424E.toInt()
-    private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
-    private val speed=floatArrayOf(1.15f,.72f,.86f,1f,1.32f,.94f)[mood]
-    private val amplitude=floatArrayOf(1.2f,.65f,.45f,.8f,1.5f,.95f)[mood]
-    private var mode=Reaction.LISTEN
-    private var since=SystemClock.uptimeMillis()
-    private var workingSince=0L
-    private var muted=false
-    fun react(state:LiveUiState) {
-        val next=reaction(state)
-        muted=!state.mic
-        val now=SystemClock.uptimeMillis()
-        if(next!=Reaction.WORK && next!=Reaction.THINK) workingSince=0L
-        else if(workingSince==0L) workingSince=now
-        if(next!=mode) { mode=next; since=now; invalidate() }
+    private val mood = context.profile().getInt("tone", 0).coerceIn(0, 5)
+    private val moodAccent = colors[mood].toInt()
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val arcRect = RectF()
+    private val eyeRect = RectF()
+    private val mouthPath = Path()
+    private val browPath = Path()
+
+    private var mode = Reaction.LISTEN
+    private var since = SystemClock.uptimeMillis()
+    private var lastFrame = SystemClock.uptimeMillis()
+    private var workingSince = 0L
+    private var muted = false
+    private var silentMode = false
+    private var pushToTalk = false
+    private var subtitleActive = false
+    private var lastSubtitleLen = 0
+    private var subtitlePulseUntil = 0L
+
+    // Smoothly interpolated gaze & blink state for natural inspecting movement.
+    private var gazeX = 0f
+    private var gazeY = 0f
+    private var targetGazeX = 0f
+    private var targetGazeY = 0f
+    private var nextSaccadeAt = 0L
+    private var blinkProgress = 0f
+    private var blinkClosing = false
+    private var nextBlinkAt = SystemClock.uptimeMillis() + 2600L
+    private var lookIndex = 0
+
+    // Cached shaders rebuilt only when view size changes.
+    private var bodyShader: RadialGradient? = null
+    private var glossShader: LinearGradient? = null
+    private var lastSize = 0
+
+    fun react(state: LiveUiState) {
+        val next = reaction(state)
+        val now = SystemClock.uptimeMillis()
+        muted = !state.mic
+        silentMode = state.silentMode
+        pushToTalk = state.pushToTalk
+        val subLen = state.subtitle.length
+        if (state.silentMode && subLen != lastSubtitleLen && state.subtitle.isNotBlank()) {
+            subtitlePulseUntil = now + 900L
+        }
+        lastSubtitleLen = subLen
+        subtitleActive = state.silentMode && now < subtitlePulseUntil
+
+        if (next != Reaction.WORK && next != Reaction.THINK) workingSince = 0L
+        else if (workingSince == 0L) workingSince = now
+        if (next != mode) {
+            mode = next
+            since = now
+            nextSaccadeAt = now
+        }
+        invalidate()
     }
-    override fun onDraw(canvas:Canvas) {
-        val now=SystemClock.uptimeMillis()
-        val elapsed=(now-since)/1000f
-        val current=when {
-            workingSince!=0L && now-workingSince>6500L -> Reaction.STRAIN
-            mode==Reaction.WIN && elapsed>5f -> if(muted) Reaction.QUIET else Reaction.LISTEN
+
+    private fun pickNextGaze(current: Reaction, now: Long) {
+        if (pushToTalk) {
+            targetGazeX = 0f
+            targetGazeY = -0.08f
+            nextSaccadeAt = now + 450L
+            return
+        }
+        when (current) {
+            Reaction.WORK -> {
+                // Deliberately scans left-right-down as if inspecting the underlying app screen.
+                val stops = arrayOf(
+                    -0.78f to 0.35f,
+                    0.72f to 0.32f,
+                    -0.55f to 0.62f,
+                    0.60f to 0.58f,
+                    0.05f to 0.45f,
+                    -0.65f to -0.05f,
+                    0.68f to -0.08f
+                )
+                val (gx, gy) = stops[lookIndex % stops.size]
+                lookIndex++
+                targetGazeX = gx
+                targetGazeY = gy
+                nextSaccadeAt = now + 720L + ((now % 5) * 90L)
+            }
+            Reaction.THINK -> {
+                val stops = arrayOf(
+                    -0.52f to -0.52f,
+                    0.50f to -0.45f,
+                    -0.35f to 0.15f,
+                    0.42f to -0.58f,
+                    0f to -0.35f
+                )
+                val (gx, gy) = stops[lookIndex % stops.size]
+                lookIndex++
+                targetGazeX = gx
+                targetGazeY = gy
+                nextSaccadeAt = now + 1050L + ((now % 4) * 140L)
+            }
+            Reaction.CONFUSED -> {
+                val stops = arrayOf(-0.65f to -0.2f, 0.72f to 0.18f, -0.45f to 0.38f)
+                val (gx, gy) = stops[lookIndex % stops.size]
+                lookIndex++
+                targetGazeX = gx
+                targetGazeY = gy
+                nextSaccadeAt = now + 680L
+            }
+            Reaction.WAIT -> {
+                targetGazeX = sin(now / 700f) * 0.48f
+                targetGazeY = -0.12f
+                nextSaccadeAt = now + 850L
+            }
+            Reaction.TALK, Reaction.WIN -> {
+                targetGazeX = sin(now / 900f) * 0.25f
+                targetGazeY = -0.05f + cos(now / 1100f) * 0.1f
+                nextSaccadeAt = now + 900L
+            }
+            Reaction.QUIET -> {
+                val stops = arrayOf(0f to 0.08f, -0.32f to 0.12f, 0.32f to 0.12f, 0f to 0.22f)
+                val (gx, gy) = stops[lookIndex % stops.size]
+                lookIndex++
+                targetGazeX = gx
+                targetGazeY = gy
+                nextSaccadeAt = now + if (silentMode) 1700L else 1400L
+            }
+            Reaction.OFFLINE -> {
+                targetGazeX = 0f
+                targetGazeY = 0.28f
+                nextSaccadeAt = now + 2200L
+            }
+            else -> {
+                val stops = arrayOf(
+                    0f to -0.06f,
+                    -0.38f to 0.05f,
+                    0.42f to 0.02f,
+                    0.12f to -0.22f,
+                    -0.18f to 0.18f,
+                    0f to -0.04f
+                )
+                val (gx, gy) = stops[lookIndex % stops.size]
+                lookIndex++
+                targetGazeX = gx
+                targetGazeY = gy
+                nextSaccadeAt = now + 1250L + ((now % 4) * 180L)
+            }
+        }
+    }
+
+    private fun updateBlink(now: Long, dt: Float, current: Reaction) {
+        if (current == Reaction.OFFLINE) {
+            blinkProgress = (blinkProgress + dt * 3f).coerceAtMost(0.82f)
+            return
+        }
+        if (blinkClosing) {
+            blinkProgress += dt * 11f
+            if (blinkProgress >= 1f) {
+                blinkProgress = 1f
+                blinkClosing = false
+            }
+        } else if (blinkProgress > 0f) {
+            blinkProgress = (blinkProgress - dt * 8f).coerceAtLeast(0f)
+        } else if (now >= nextBlinkAt) {
+            blinkClosing = true
+            nextBlinkAt = now + when (current) {
+                Reaction.WORK, Reaction.STRAIN -> 2400L
+                Reaction.QUIET -> 4200L
+                else -> 3200L
+            } + (now % 1400L)
+        }
+    }
+
+    private fun accentFor(current: Reaction): Int = when {
+        pushToTalk -> 0xFF34D399.toInt()          // Vivid emerald while holding to speak
+        current == Reaction.OFFLINE -> 0xFF64748B.toInt()
+        current == Reaction.ANGRY -> 0xFFFF5C6C.toInt()
+        current == Reaction.CONFUSED -> 0xFFF59E0B.toInt()
+        current == Reaction.STRAIN -> 0xFFFB923C.toInt()
+        current == Reaction.WIN -> 0xFF34D399.toInt()
+        current == Reaction.WORK -> 0xFF818CF8.toInt()
+        current == Reaction.THINK -> 0xFF60A5FA.toInt()
+        current == Reaction.TALK -> 0xFF38BDF8.toInt()
+        current == Reaction.WAIT -> 0xFFFBBF24.toInt()
+        silentMode -> 0xFFFBBF24.toInt()          // Calm amber ring in silent/subtitle mode
+        muted -> 0xFF94A3B8.toInt()
+        else -> blendColor(0xFF38BDF8.toInt(), moodAccent, 0.28f)
+    }
+
+    private fun blendColor(a: Int, b: Int, ratio: Float): Int {
+        val inv = 1f - ratio
+        val r = (Color.red(a) * inv + Color.red(b) * ratio).toInt().coerceIn(0, 255)
+        val g = (Color.green(a) * inv + Color.green(b) * ratio).toInt().coerceIn(0, 255)
+        val bl = (Color.blue(a) * inv + Color.blue(b) * ratio).toInt().coerceIn(0, 255)
+        return Color.rgb(r, g, bl)
+    }
+
+    private fun ensureShaders(radius: Float) {
+        val key = (radius * 10f).toInt()
+        if (key == lastSize && bodyShader != null && glossShader != null) return
+        lastSize = key
+        bodyShader = RadialGradient(
+            -radius * 0.22f, -radius * 0.30f, radius * 1.35f,
+            intArrayOf(0xFF203354.toInt(), 0xFF0E172A.toInt(), 0xFF070C17.toInt()),
+            floatArrayOf(0f, 0.62f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        glossShader = LinearGradient(
+            0f, -radius, 0f, -radius * 0.05f,
+            intArrayOf(0x46FFFFFF, 0x10FFFFFF, 0x00FFFFFF),
+            floatArrayOf(0f, 0.45f, 1f),
+            Shader.TileMode.CLAMP
+        )
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+
+        val now = SystemClock.uptimeMillis()
+        val dt = ((now - lastFrame).coerceIn(1L, 120L)) / 1000f
+        lastFrame = now
+        val elapsed = (now - since) / 1000f
+        subtitleActive = silentMode && now < subtitlePulseUntil
+
+        val current = when {
+            pushToTalk -> Reaction.LISTEN
+            workingSince != 0L && now - workingSince > 6500L -> Reaction.STRAIN
+            mode == Reaction.WIN && elapsed > 4.5f -> if (muted) Reaction.QUIET else Reaction.LISTEN
             else -> mode
         }
-        val t=(now%600000L)/1000f*speed
-        val frame=(elapsed*speed/(if(current==Reaction.WIN) .84f else 2.3f)).toInt()%4
-        drawFace(canvas,current,frame,t)
-        postInvalidateDelayed(if (current == Reaction.WORK || current == Reaction.TALK) 42L else 66L)
-    }
-    private fun drawFace(c:Canvas,r:Reaction,k:Int,t:Float) {
-        val wave=sin(t*5f)
-        val bob=sin(t*3f)*amplitude
-        val spin=cos(t*5f)
-        val cycle=(t*1.4f)%1f
-        c.save()
-        c.scale(width/40f,height/40f)
-        c.translate(20f,20f+bob)
-        fun box(x:Float,y:Float,w:Float,h:Float,color:Int=ink) {
-            paint.color=color
-            c.drawRoundRect(x,y,x+w,y+h,.6f,.6f,paint)
+
+        if (now >= nextSaccadeAt) pickNextGaze(current, now)
+        val lerp = (dt * (if (current == Reaction.WORK || pushToTalk) 9.5f else 6.0f)).coerceAtMost(1f)
+        gazeX += (targetGazeX - gazeX) * lerp
+        gazeY += (targetGazeY - gazeY) * lerp
+        updateBlink(now, dt, current)
+
+        val t = (now % 600000L) / 1000f
+        val accent = accentFor(current)
+        val cx = w / 2f
+        val cy = h / 2f
+        val baseRadius = min(w, h) * 0.415f
+        val breath = when {
+            pushToTalk -> 1.045f + sin(t * 7.5f) * 0.025f
+            current == Reaction.TALK || subtitleActive -> 1.015f + abs(sin(t * 9f)) * 0.025f
+            current == Reaction.WORK -> 1.0f + sin(t * 4f) * 0.015f
+            else -> 1.0f + sin(t * 2.1f) * 0.014f
         }
-        fun dot(x:Float,y:Float,radius:Float,color:Int=ink) {
-            paint.color=color
-            c.drawCircle(x,y,radius,paint)
+        val radius = baseRadius * breath
+        ensureShaders(radius)
+
+        canvas.save()
+        canvas.translate(cx, cy + sin(t * 2.3f) * (baseRadius * 0.025f))
+
+        // 1) Soft outer aura glow + expanding PTT / speaking ripple.
+        paint.style = Paint.Style.FILL
+        paint.color = (accent and 0x00FFFFFF) or (if (pushToTalk) 0x52000000 else 0x2E000000)
+        canvas.drawCircle(0f, 0f, radius * (if (pushToTalk) 1.24f else 1.15f), paint)
+
+        if (pushToTalk || current == Reaction.TALK || subtitleActive) {
+            val ripple = (t * (if (pushToTalk) 1.9f else 1.3f)) % 1f
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = baseRadius * 0.06f * (1f - ripple * 0.6f)
+            val rippleAlpha = ((1f - ripple) * (if (pushToTalk) 185 else 115)).toInt()
+            paint.color = (accent and 0x00FFFFFF) or (rippleAlpha shl 24)
+            canvas.drawCircle(0f, 0f, radius * (1.03f + ripple * 0.24f), paint)
         }
-        fun star(x:Float,y:Float,size:Float,color:Int=white) {
-            box(x-size,y-.7f,size*2,1.4f,color)
-            box(x-.7f,y-size,1.4f,size*2,color)
-        }
-        fun slash(x:Float,y:Float,angle:Float,len:Float,color:Int=ink) {
-            c.save(); c.rotate(angle,x,y); box(x-len/2,y-.75f,len,1.5f,color); c.restore()
-        }
-        var gaze=0f
-        var up=0f
-        var aperture=4f
-        var mouth=1.6f
-        var smile=mood==0 || mood>=4
-        var tilt=bob*2f
-        var hands=6f
-        var wink=false
-        var frown=false
-        var eyesClosed=false
-        var cheeks=false
-        var sweat=false
-        var spiral=false
-        var sparkle=false
-        var brows=false
-        var dots=false
-        var bars=false
-        var surprise=false
-        var blush=false
-        when(r) {
-            Reaction.LISTEN -> when(k) {
-                0 -> { aperture=5f+wave; tilt=4f*bob }
-                1 -> { tilt=9f+wave*3; hands=1f; gaze=1f }
-                2 -> { gaze=wave*2; up=-.8f; brows=true }
-                else -> { c.translate(0f,abs(wave)*2); wink=mood==4; smile=true }
+
+        // 2) Glossy circular dark-glass face body.
+        paint.style = Paint.Style.FILL
+        paint.shader = bodyShader
+        canvas.drawCircle(0f, 0f, radius, paint)
+        paint.shader = null
+
+        // Subtle inner iris-tinted ambient wash following gaze slightly.
+        val washColor = (accent and 0x00FFFFFF) or (if (silentMode) 0x1E000000 else 0x26000000)
+        paint.color = washColor
+        canvas.drawCircle(gazeX * radius * 0.14f, gazeY * radius * 0.14f, radius * 0.72f, paint)
+
+        // Subtle top glass reflection.
+        paint.shader = glossShader
+        canvas.drawCircle(0f, -radius * 0.12f, radius * 0.84f, paint)
+        paint.shader = null
+
+        // 3) Outer precision rim & scanning sweep arc.
+        paint.style = Paint.Style.STROKE
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.strokeWidth = baseRadius * 0.068f
+        paint.color = (accent and 0x00FFFFFF) or 0x55000000
+        canvas.drawCircle(0f, 0f, radius * 1.01f, paint)
+
+        arcRect.set(-radius * 1.01f, -radius * 1.01f, radius * 1.01f, radius * 1.01f)
+        when {
+            pushToTalk -> {
+                paint.color = accent
+                val sweep = 110f + sin(t * 6f) * 28f
+                canvas.drawArc(arcRect, t * 210f, sweep, false, paint)
+                canvas.drawArc(arcRect, t * 210f + 180f, sweep * 0.7f, false, paint)
             }
-            Reaction.THINK -> when(k) {
-                0 -> { gaze=2f; up=-2f; dots=true }
-                1 -> { gaze=-2f; tilt=-9f; hands=3f; brows=true }
-                2 -> { eyesClosed=true; dots=true; mouth=1f }
-                else -> { up=-1f; sparkle=true; surprise=true }
+            current == Reaction.WORK || current == Reaction.THINK -> {
+                paint.color = accent
+                paint.strokeWidth = baseRadius * 0.075f
+                val sweep = if (current == Reaction.WORK) 96f else 68f
+                val spin = t * (if (current == Reaction.WORK) 260f else 170f)
+                canvas.drawArc(arcRect, spin, sweep, false, paint)
+                paint.alpha = 110
+                canvas.drawArc(arcRect, spin + 180f, sweep * 0.45f, false, paint)
+                paint.alpha = 255
             }
-            Reaction.WORK -> when(k) {
-                0 -> { gaze=2*wave; aperture=2f; hands=wave*4+4 }
-                1 -> { up=2f*wave; hands=1f; tilt=spin*6 }
-                2 -> { brows=true; aperture=3f; gaze=spin; bars=true }
-                else -> { hands=-3f+3*wave; smile=true; wink=true }
+            current == Reaction.TALK || subtitleActive -> {
+                paint.color = accent
+                val sweep = 75f + abs(sin(t * 8f)) * 55f
+                canvas.drawArc(arcRect, 90f - sweep / 2f, sweep, false, paint)
+                canvas.drawArc(arcRect, 270f - sweep / 2f, sweep * 0.6f, false, paint)
             }
-            Reaction.STRAIN -> {
-                sweat=true
-                when(k) {
-                    0 -> { aperture=2f; frown=true }
-                    1 -> { eyesClosed=true; hands=-2f; c.translate(wave,0f) }
-                    2 -> { surprise=true; mouth=4+wave; tilt=-7f }
-                    else -> { brows=true; hands=wave*5; up=1f; cheeks=true }
+            silentMode -> {
+                paint.color = accent
+                paint.strokeWidth = baseRadius * 0.06f
+                canvas.drawArc(arcRect, 52f, 76f, false, paint)
+            }
+            else -> {
+                paint.color = (accent and 0x00FFFFFF) or 0xCC000000.toInt()
+                canvas.drawArc(arcRect, -135f, 80f, false, paint)
+            }
+        }
+
+        // Subtle head tilt when inspecting or reacting.
+        val headTilt = when {
+            pushToTalk -> 0f
+            current == Reaction.CONFUSED -> sin(t * 3.1f) * 9f
+            current == Reaction.WORK -> gazeX * 5.5f
+            current == Reaction.THINK -> -5f + gazeX * 4f
+            current == Reaction.WAIT -> sin(t * 1.8f) * 6f
+            current == Reaction.ANGRY -> sin(t * 22f) * 2.5f
+            else -> gazeX * 3.2f
+        }
+        canvas.rotate(headTilt)
+
+        // 4) Draw expressive moving eyes!
+        val eyeOffsetX = radius * 0.34f
+        val baseEyeY = -radius * 0.10f + gazeY * radius * 0.11f
+        val eyeHalfW = radius * 0.19f
+        val baseEyeHalfH = when {
+            pushToTalk -> radius * 0.255f
+            current == Reaction.WIN -> radius * 0.18f
+            current == Reaction.ANGRY || current == Reaction.STRAIN -> radius * 0.145f
+            silentMode && current == Reaction.QUIET -> radius * 0.165f
+            else -> radius * 0.22f
+        }
+        val lidFactor = (1f - blinkProgress).coerceAtLeast(0.08f)
+        val eyeHalfH = baseEyeHalfH * lidFactor
+        val eyeColor = if (current == Reaction.OFFLINE) 0xFF94A3B8.toInt() else 0xFFEAF6FF.toInt()
+
+        for (side in intArrayOf(-1, 1)) {
+            val ex = side * eyeOffsetX + gazeX * radius * 0.13f
+            val ey = baseEyeY
+
+            // Soft blush cheeks on WIN / friendly state
+            if (current == Reaction.WIN || (pushToTalk && side != 0)) {
+                paint.style = Paint.Style.FILL
+                paint.color = if (pushToTalk) 0x3334D399 else 0x44FB7185
+                canvas.drawOval(
+                    ex - eyeHalfW * 0.9f, ey + baseEyeHalfH * 1.05f,
+                    ex + eyeHalfW * 0.9f, ey + baseEyeHalfH * 1.55f,
+                    paint
+                )
+            }
+
+            if (current == Reaction.WIN && blinkProgress < 0.5f) {
+                // Happy smiling crescent eyes!
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = radius * 0.085f
+                paint.strokeCap = Paint.Cap.ROUND
+                paint.color = eyeColor
+                eyeRect.set(ex - eyeHalfW * 0.85f, ey - eyeHalfW * 0.35f, ex + eyeHalfW * 0.85f, ey + eyeHalfW * 0.75f)
+                canvas.drawArc(eyeRect, 195f, 150f, false, paint)
+            } else if (lidFactor <= 0.16f) {
+                // Smooth closed blinking line.
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = radius * 0.07f
+                paint.strokeCap = Paint.Cap.ROUND
+                paint.color = eyeColor
+                canvas.drawLine(ex - eyeHalfW * 0.82f, ey + radius * 0.02f, ex + eyeHalfW * 0.82f, ey + radius * 0.02f, paint)
+            } else {
+                // Smooth glossy eye socket + iris + pupil + catchlights.
+                paint.style = Paint.Style.FILL
+                paint.color = eyeColor
+                eyeRect.set(ex - eyeHalfW, ey - eyeHalfH, ex + eyeHalfW, ey + eyeHalfH)
+                val corner = eyeHalfW.coerceAtMost(eyeHalfH)
+                canvas.drawRoundRect(eyeRect, corner, corner, paint)
+
+                // Tracked iris & pupil inside eye
+                val pupilX = ex + gazeX * eyeHalfW * 0.40f
+                val pupilY = ey + gazeY * eyeHalfH * 0.36f
+                val irisR = min(eyeHalfW * 0.72f, eyeHalfH * 0.72f)
+                paint.color = blendColor(accent, 0xFF0E172A.toInt(), 0.25f)
+                canvas.drawCircle(pupilX, pupilY, irisR, paint)
+
+                paint.color = 0xFF090F1D.toInt()
+                canvas.drawCircle(pupilX, pupilY, irisR * 0.60f, paint)
+
+                // Twin crisp catchlights for lifelike glassiness
+                paint.color = Color.WHITE
+                canvas.drawCircle(pupilX - irisR * 0.28f, pupilY - irisR * 0.28f, (irisR * 0.28f).coerceAtLeast(1.2f), paint)
+                paint.alpha = 185
+                canvas.drawCircle(pupilX + irisR * 0.26f, pupilY + irisR * 0.28f, (irisR * 0.14f).coerceAtLeast(0.8f), paint)
+                paint.alpha = 255
+            }
+
+            // Expressive eyebrows
+            if (current in setOf(Reaction.ANGRY, Reaction.STRAIN, Reaction.CONFUSED, Reaction.THINK, Reaction.WORK)) {
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = radius * 0.062f
+                paint.strokeCap = Paint.Cap.ROUND
+                paint.color = (accent and 0x00FFFFFF) or 0xE6000000.toInt()
+                val browY = ey - baseEyeHalfH - radius * 0.09f
+                val innerLift = when (current) {
+                    Reaction.ANGRY -> radius * 0.08f
+                    Reaction.STRAIN -> -radius * 0.05f
+                    Reaction.CONFUSED -> if (side == -1) -radius * 0.09f else radius * 0.04f
+                    Reaction.THINK -> if (side == 1) -radius * 0.07f else radius * 0.02f
+                    else -> radius * 0.03f
+                }
+                browPath.reset()
+                browPath.moveTo(ex - side * eyeHalfW * 0.72f, browY + innerLift)
+                browPath.quadTo(ex, browY - radius * 0.04f, ex + side * eyeHalfW * 0.78f, browY - innerLift * 0.5f)
+                canvas.drawPath(browPath, paint)
+            }
+        }
+
+        // 5) Expressive smooth mouth / silent subtitle wave.
+        val mouthY = radius * 0.36f + gazeY * radius * 0.05f
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = radius * 0.065f
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.color = if (current == Reaction.OFFLINE) 0xFF94A3B8.toInt() else accent
+
+        when {
+            pushToTalk -> {
+                // Subtle rhythmic voice bars while user is holding & speaking!
+                paint.style = Paint.Style.FILL
+                for (i in -2..2) {
+                    val bx = i * radius * 0.12f
+                    val bh = radius * (0.045f + abs(sin(t * 11f + i * 0.9f)) * 0.11f)
+                    canvas.drawRoundRect(
+                        bx - radius * 0.032f, mouthY - bh,
+                        bx + radius * 0.032f, mouthY + bh,
+                        radius * 0.03f, radius * 0.03f, paint
+                    )
                 }
             }
-            Reaction.CONFUSED -> when(k) {
-                0 -> { spiral=true; tilt=8*wave }
-                1 -> { wink=true; up=-2f; surprise=true; dots=true }
-                2 -> { gaze=spin*2; hands=-4f; frown=true; tilt=12*spin }
-                else -> { spiral=true; sweat=true; hands=1f; c.rotate(12*wave) }
+            current == Reaction.TALK || subtitleActive -> {
+                paint.style = Paint.Style.FILL
+                val openH = radius * (0.05f + abs(sin(t * 12f)) * 0.11f)
+                val openW = radius * (0.19f + cos(t * 7f) * 0.03f)
+                canvas.drawRoundRect(
+                    -openW, mouthY - openH * 0.7f,
+                    openW, mouthY + openH * 0.9f,
+                    openH, openH, paint
+                )
             }
-            Reaction.ANGRY -> {
-                brows=true; frown=true; blush=true
-                when(k) {
-                    0 -> c.translate(sin(28*t)*.8f,0f)
-                    1 -> { cheeks=true; hands=-4f; aperture=2f }
-                    2 -> { eyesClosed=true; c.scale(1+.05f*wave,1-.05f*wave) }
-                    else -> { tilt=10*wave; mouth=3f; hands=-5f+wave*2 }
-                }
+            current == Reaction.WIN -> {
+                mouthPath.reset()
+                mouthPath.moveTo(-radius * 0.24f, mouthY - radius * 0.04f)
+                mouthPath.quadTo(0f, mouthY + radius * 0.22f, radius * 0.24f, mouthY - radius * 0.04f)
+                canvas.drawPath(mouthPath, paint)
             }
-            Reaction.TALK -> {
-                mouth=2+abs(sin(t*13))*4
-                when(k) {
-                    0 -> bars=true
-                    1 -> { tilt=7*wave; hands=wave*4 }
-                    2 -> { smile=true; wink=true; cheeks=true }
-                    else -> { brows=true; up=wave; surprise=true }
-                }
+            current == Reaction.ANGRY || current == Reaction.STRAIN -> {
+                mouthPath.reset()
+                mouthPath.moveTo(-radius * 0.20f, mouthY + radius * 0.07f)
+                mouthPath.quadTo(0f, mouthY - radius * 0.10f, radius * 0.20f, mouthY + radius * 0.07f)
+                canvas.drawPath(mouthPath, paint)
             }
-            Reaction.WIN -> when(k) {
-                0 -> { sparkle=true; hands=-7f; smile=true; c.translate(0f,-abs(wave)*3) }
-                1 -> { wink=true; cheeks=true; smile=true; tilt=10f }
-                2 -> { eyesClosed=true; smile=true; hands=wave*6; mouth=4f }
-                else -> { sparkle=true; smile=true; tilt=wave*12; hands=-3f }
+            current == Reaction.CONFUSED -> {
+                mouthPath.reset()
+                mouthPath.moveTo(-radius * 0.20f, mouthY + radius * 0.02f)
+                mouthPath.quadTo(-radius * 0.06f, mouthY - radius * 0.08f, radius * 0.06f, mouthY + radius * 0.05f)
+                mouthPath.quadTo(radius * 0.15f, mouthY + radius * 0.08f, radius * 0.22f, mouthY - radius * 0.02f)
+                canvas.drawPath(mouthPath, paint)
             }
-            Reaction.WAIT -> when(k) {
-                0 -> { tilt=-10f; brows=true; surprise=true }
-                1 -> { gaze=2*spin; dots=true; hands=2f }
-                2 -> { aperture=2f; tilt=6*spin; hands=7f+wave*2 }
-                else -> { up=-2f; hands=-3f; mouth=1f; sweat=true }
+            current == Reaction.WORK || current == Reaction.THINK -> {
+                // Focused tiny inspecting "o" / line mouth shifted slightly with gaze.
+                val mx = gazeX * radius * 0.08f
+                canvas.drawCircle(mx, mouthY, radius * 0.055f, paint)
             }
-            Reaction.OFFLINE -> when(k) {
-                0 -> { eyesClosed=true; dots=true }
-                1 -> { gaze=2*spin; frown=true; bars=true }
-                2 -> { aperture=1.5f; tilt=9*wave; sweat=true }
-                else -> { surprise=true; up=wave*2; dots=true }
+            current == Reaction.OFFLINE -> {
+                canvas.drawLine(-radius * 0.14f, mouthY, radius * 0.14f, mouthY, paint)
             }
-            Reaction.QUIET -> when(k) {
-                0 -> { eyesClosed=true; mouth=1f; tilt=5f }
-                1 -> { aperture=2+wave; hands=8f; up=1f }
-                2 -> { eyesClosed=true; surprise=true; mouth=3+wave; dots=true }
-                else -> { gaze=-1f; wink=true; hands=2f; tilt=-7f }
+            silentMode -> {
+                // Calm gentle quiet smile.
+                mouthPath.reset()
+                mouthPath.moveTo(-radius * 0.14f, mouthY)
+                mouthPath.quadTo(0f, mouthY + radius * 0.07f, radius * 0.14f, mouthY)
+                canvas.drawPath(mouthPath, paint)
+            }
+            else -> {
+                mouthPath.reset()
+                mouthPath.moveTo(-radius * 0.18f, mouthY - radius * 0.01f)
+                mouthPath.quadTo(0f, mouthY + radius * 0.12f, radius * 0.18f, mouthY - radius * 0.01f)
+                canvas.drawPath(mouthPath, paint)
             }
         }
-        // Each personality has its own body motion and hand choreography.
-        when(mood) {
-            0 -> { c.translate(0f,-abs(wave)*1.25f); hands-=abs(wave)*2 }
-            1 -> { tilt-=5f; hands+=1.25f; c.translate(0f,1f+spin*.45f) }
-            2 -> { c.translate(0f,if(wave>.8f) .6f else 0f); aperture*=.83f }
-            3 -> { gaze+=sin(t*3)*.45f; hands-=max(0f,spin)*2 }
-            4 -> { c.scale(1+wave*.045f,1-wave*.045f); tilt+=spin*4 }
-            5 -> { tilt+=5f; c.translate(spin*.9f,0f); hands-=wave }
+
+        // Small crisp sweat bead only during STRAIN
+        if (current == Reaction.STRAIN) {
+            paint.style = Paint.Style.FILL
+            paint.color = 0xFF38BDF8.toInt()
+            val dropY = -radius * 0.45f + ((t * 0.8f) % 1f) * radius * 0.35f
+            canvas.drawCircle(radius * 0.58f, dropY, radius * 0.075f, paint)
         }
-        c.rotate(tilt*amplitude)
-        val base=colors[mood].toInt()
-        box(-11f,-11f,22f,22f,base); box(-13f,-8f,26f,16f,base); box(-8f,-13f,16f,26f,base)
-        box(-7f,-12f,12f,1f,0x55FFFFFF)
-        if(blush) {
-            box(-11f,-10f,22f,11f,0x55FF2222)
-            star(10f,-11f,3+wave,red)
+
+        canvas.restore()
+
+        // Smooth 30-45 fps animation during active states, gentler cadence when calm.
+        val delay = when {
+            pushToTalk || current == Reaction.WORK || current == Reaction.TALK || subtitleActive -> 28L
+            current == Reaction.THINK || current == Reaction.CONFUSED -> 33L
+            else -> 42L
         }
-        if(mood==3 || mood==5) box(-2f,-3f,4f,1.5f)
-        for(i in 0..1) {
-            val side=if(i==0) -1f else 1f
-            val x=side*5.4f
-            val y=-2f+up
-            var pupil=ink
-            when(mood) {
-                0 -> dot(x*1.52f,2f,1.8f+.3f*wave,0xFFFF9371.toInt())
-                1 -> slash(x,-6.5f,side*(18+wave*6),4f)
-                2 -> slash(x,-6.8f,-side*(6+wave*4),6f)
-                3 -> { box(x-4.5f,-6.6f,9f,8f); box(x-3.5f,-5.6f,7f,6f,0xFFA8FFED.toInt()) }
-                4 -> star(x*1.55f,2.5f,1.5f+.4f*wave)
-                5 -> { box(x-5f,-6f,10f,7.5f); pupil=white; slash(x+2*spin,-5f,-30f,2f,0x99FFFFFF.toInt()) }
-            }
-            if(brows) slash(x,-7.5f,-side*(23+wave*5),6f)
-            if(cheeks) box(x*1.5f-2f,2f,4f,2f,red)
-            when {
-                spiral -> {
-                    for(j in 0..14) {
-                        val a=j*.65f+t*9
-                        dot(x+cos(a)*j*.24f,-2f+sin(a)*j*.24f,.68f,pupil)
-                    }
-                }
-                eyesClosed || (wink && i==1) || t%3.7f<.1f -> slash(x,-2f,side*5,5f,pupil)
-                sparkle -> star(x,-2f,2.6f+wave*.6f,pupil)
-                else -> box(x+gaze-1.45f,y-aperture/2,2.9f,aperture,pupil)
-            }
-            val handY=(hands+sin(t*6+side)*amplitude).coerceIn(-9f,9f)
-            box(side*14-2.7f,handY,5.4f,5f,white)
-            if(bars) for(j in 0..2) box(side*(12+j*2f)-.6f,-3f,1.2f,3+2*sin(t*10+j),white)
-        }
-        if(surprise) dot(0f,5f,1.6f+mouth*.26f)
-        else {
-            box(-3.3f,4f,6.6f,mouth)
-            if(frown || smile) for(i in -1..1 step 2) box(i*3.7f-1f,if(frown) 5f else 3f,2f,2f)
-            if(mood==4 && mouth>2f) box(-1.7f,3f+mouth,3.4f,1.6f,red)
-        }
-        if(dots) for(i in 0..2) dot(i*4f-4f,-15f,1.2f+.5f*sin(t*6-i),white)
-        if(sweat) {
-            val y=-10+cycle*14
-            dot(11f,y,2.3f,blue); dot(11f,y-1.8f,1.3f,blue); dot(10.4f,y-.5f,.7f,white)
-        }
-        if(sparkle) star(-12f,-11f,2.4f+wave)
-        c.restore()
+        postInvalidateDelayed(delay)
     }
 }
