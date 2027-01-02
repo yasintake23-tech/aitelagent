@@ -97,7 +97,37 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
     fun invalidateObservation() { observation = null; observationId = ""; observations.clear() }
     fun resetTask() { pending = null; invalidateObservation(); steps = 0; failures = 0; recovery.clear(); uncertainAuto.clear() }
     private fun fingerprint(s: ScreenSnapshot) = ScreenFingerprintGenerator.generateFingerprint(s).value
-    private fun nodes(s: ScreenSnapshot) = s.clickableNodes.filter { it.isClickable || it.isEditable || it.text.isNotBlank() || it.contentDescription.isNotBlank() }.take(80)
+    private fun isStoreSearchNode(n: ScreenNodeData): Boolean =
+        !n.isEditable && (LiveActionPolicy.isPlayStoreSearchControl(n.packageName, n.text) ||
+            LiveActionPolicy.isPlayStoreSearchControl(n.packageName, n.contentDescription))
+    private fun nodes(s: ScreenSnapshot): List<ScreenNodeData> {
+        val visible = s.clickableNodes.filter { it.isClickable || it.isEditable || it.text.isNotBlank() || it.contentDescription.isNotBlank() }
+        return (if (s.packageName == LiveActionPolicy.PLAY_STORE) visible.sortedBy { !isStoreSearchNode(it) } else visible).take(80)
+    }
+    private suspend fun clickStoreSearch(svc: AiDeviceAccessibilityService, before: ScreenSnapshot, node: ScreenNodeData): JSONObject {
+        if (!enabled() || before.packageName != LiveActionPolicy.PLAY_STORE || sensitive(before) || !isStoreSearchNode(node))
+            return blocked("Arama düğmesi doğrulanamadı; ekranı yeniden oku.")
+        val native = findLiveNode(svc.rootInActiveWindow, node) ?: return blocked("Arama düğmesi artık görünmüyor; ekranı yeniden oku.")
+        if (native.isPassword || !native.isVisibleToUser || native.packageName?.toString() != LiveActionPolicy.PLAY_STORE ||
+            !(LiveActionPolicy.isPlayStoreSearchControl(LiveActionPolicy.PLAY_STORE, native.text?.toString().orEmpty()) ||
+              LiveActionPolicy.isPlayStoreSearchControl(LiveActionPolicy.PLAY_STORE, native.contentDescription?.toString().orEmpty())))
+            return blocked("Güncel arama düğmesi doğrulanamadı.")
+        val x = node.bounds.exactCenterX()
+        val y = node.bounds.exactCenterY()
+        if (node.bounds.isEmpty || LiveOverlay.blocks(x,y) || passwordAt(svc.rootInActiveWindow, x.toInt(), y.toInt()) || !enabled())
+            return blocked("Arama düğmesi örtülü veya erişilemiyor.")
+        val accepted = (native.isClickable && native.performAction(AccessibilityNodeInfo.ACTION_CLICK)) ||
+            gesture(svc, Path().apply { moveTo(x,y) }, 90L)
+        if (!accepted) return blocked("Arama düğmesi Android tarafından kabul edilmedi; search_play_store kullan.")
+        lastGestureAt = SystemClock.elapsedRealtime()
+        delay(250)
+        svc.awaitScreenSettled(1800, 250)
+        val after = svc.inspectCurrentScreen()
+        val verified = after.packageName == LiveActionPolicy.PLAY_STORE && !sensitive(after) &&
+            (fingerprint(after) != fingerprint(before) || after.editableNodes.isNotEmpty())
+        return json("ok" to verified, "dispatched" to true, "verified" to verified, "screen_changed" to (fingerprint(after) != fingerprint(before)),
+            "screen" to summary(after), "status" to if (verified) "Play Store araması açıldı" else "Arama açıldığı doğrulanamadı; search_play_store kullan.")
+    }
     private fun label(n: ScreenNodeData) = n.text.ifBlank { n.contentDescription }.ifBlank { n.viewId }
     private fun findLiveNode(root: AccessibilityNodeInfo?, wanted: ScreenNodeData): AccessibilityNodeInfo? {
         if (root == null) return null
@@ -192,10 +222,11 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
     }
     suspend fun execute(name: String, args: JSONObject): JSONObject = withContext(Dispatchers.Main) {
         // Ignore scroll/read operations: repeated scrolling can be intentional.
-        val tracked = name in setOf("open_app", "click_node", "tap_at", "long_press_node", "long_press_at", "type_text", "submit_search")
+        val tracked = name in setOf("search_play_store", "open_app", "click_node", "tap_at", "long_press_node", "long_press_at", "type_text", "submit_search")
         val known = observations[args.optString("screen_id")]?.screen ?: observation
         val targetKey = when (name) {
             "open_app" -> args.optString("app_name").lowercase(Locale.ROOT)
+            "search_play_store" -> args.optString("query").lowercase(Locale.ROOT)
             "click_node", "long_press_node" -> known?.let { nodes(it).getOrNull(args.optInt("node_id", -1)) }?.let { "${it.viewId}:${it.bounds}:${label(it).hashCode()}" } ?: args.optString("node_id")
             "type_text", "submit_search" -> args.optString("field_id") + ":" + args.optString("text").hashCode()
             else -> "${args.optInt("x")}:${args.optInt("y")}"
@@ -258,7 +289,7 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
         val id = args.optString("screen_id")
         val known = observations[id] ?: if (name == "navigate" && id.isBlank() && direction in setOf("up", "down", "left", "right")) Observation(before, SystemClock.elapsedRealtime()) else null
         val old = known?.screen
-        if (name !in setOf("open_app", "web_research") && !leavingScreen) {
+        if (name !in setOf("open_app", "web_research", "search_play_store") && !leavingScreen) {
             if (old == null || SystemClock.elapsedRealtime() - (known?.time ?: 0L) > 30000 ||
                 old.packageName != before.packageName || old.activityName != before.activityName)
                 return@withContext blocked("Ekran değişti veya kimlik geçersiz. read_screen çağır.")
@@ -285,6 +316,10 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
                 if (LiveOverlay.blocks(start.first, start.second) || LiveOverlay.blocks(end.first, end.second))
                     return@withContext blocked("Yüzen panel burada; kullanıcı paneli taşıyabilir.")
                 if (name == "tap_at") {
+                    if (before.packageName == LiveActionPolicy.PLAY_STORE) {
+                        val search = nodes(before).filter { isStoreSearchNode(it) && it.bounds.contains(start.first.toInt(), start.second.toInt()) }.minByOrNull { it.bounds.width().toLong() * it.bounds.height() }
+                        if (search != null && old?.let { nodes(it).contains(search) } == true) return@withContext clickStoreSearch(svc, before, search)
+                    }
                     val candidate = nodes(before).filter { it.bounds.contains(start.first.toInt(), start.second.toInt()) }
                         .firstOrNull { approvalKind(before.packageName, it) != null }
                     if (candidate != null) return@withContext requestApproval(candidate, before,
@@ -316,6 +351,7 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
                     ?: return@withContext blocked("Geçersiz düğme. Ekranı yeniden oku.")
                 val node = nodes(before).firstOrNull { it == observed } ?: nodes(before).filter { it.packageName == observed.packageName && it.className == observed.className && it.viewId.isNotBlank() && it.viewId == observed.viewId && it.text == observed.text && it.contentDescription == observed.contentDescription }.singleOrNull()
                     ?: return@withContext blocked("Hedef değişti. read_screen çağır.")
+                if (name == "click_node" && isStoreSearchNode(node)) return@withContext clickStoreSearch(svc, before, node)
                 val label = label(node)
                 val kind = approvalKind(before.packageName, node)
                 if (kind != null && name == "click_node") {
@@ -390,6 +426,18 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
                 }
                 else -> return@withContext blocked("Geçersiz yön.")
             }
+            "search_play_store" -> {
+                val query = args.optString("query").trim()
+                if (!LiveActionPolicy.validStoreQuery(query)) return@withContext blocked("Yalnızca uygulama veya oyun adıyla ara.")
+                if (!enabled()) return@withContext blocked("Kontrol kapatıldı.")
+                expectedPackage = LiveActionPolicy.PLAY_STORE
+                runCatching {
+                    val uri = android.net.Uri.parse("https://play.google.com/store/search").buildUpon()
+                        .appendQueryParameter("q", query).appendQueryParameter("c", "apps").build()
+                    svc.startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage(LiveActionPolicy.PLAY_STORE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    true
+                }.getOrDefault(false)
+            }
             "web_research" -> {
                 val query = args.optString("query").trim().take(180)
                 if (query.isBlank() || query.contains('@') || Regex("""\d{5,}""").containsMatchIn(query) ||
@@ -421,16 +469,16 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
         }
         if (executed) lastGestureAt = SystemClock.elapsedRealtime()
         if (!executed) { failures++; return@withContext blocked("Android eylemi kabul etmedi.") }
-        delay(if (name in setOf("open_app", "web_research")) 450 else 220)
-        svc.awaitScreenSettled(if (name in setOf("open_app", "web_research")) 3000 else 1600, 260)
+        delay(if (name in setOf("open_app", "web_research", "search_play_store")) 450 else 220)
+        svc.awaitScreenSettled(if (name in setOf("open_app", "web_research", "search_play_store")) 3000 else 1600, 260)
         if (frameAt() <= lastGestureAt) withTimeoutOrNull(1500) { while (frameAt() <= lastGestureAt) delay(80) }
         var after = svc.inspectCurrentScreen()
-        if (name == "open_app" && expectedPackage != null && after.packageName != expectedPackage) {
+        if (name in setOf("open_app", "search_play_store") && expectedPackage != null && after.packageName != expectedPackage) {
             withTimeoutOrNull(3000) { while (after.packageName != expectedPackage || after.nodeCount == 0) { delay(250); after = svc.inspectCurrentScreen() } }
         }
         val changed = after.nodeCount > 0 && (fingerprint(after) != beforeFp ||
             before.clickableNodes.map { it.bounds } != after.clickableNodes.map { it.bounds })
-        val verified = if (name == "open_app") after.packageName == expectedPackage && after.nodeCount > 0 else if (name == "type_text") after.editableNodes.any { it.text == args.optString("text") } ||
+        val verified = if (name == "search_play_store") after.packageName == expectedPackage && after.nodeCount > 0 && !sensitive(after) && (changed || after.texts.any { it.contains(args.optString("query"), true) }) else if (name == "open_app") after.packageName == expectedPackage && after.nodeCount > 0 else if (name == "type_text") after.editableNodes.any { it.text == args.optString("text") } ||
             after.texts.any { it == args.optString("text") } else changed
         failures = if (verified) 0 else failures + 1
         observation = null

@@ -28,6 +28,18 @@ internal object LiveActionPolicy {
     }
     fun mayExperimentalAutoApprove(kind: String, instruction: String): Boolean =
         mayAutoApprove(kind, instruction) || (kind == "Tarayıcı dosya indirme" && LiveIntent.explicitDownload(instruction))
+    /** Only exact search labels on the official store, never model-supplied labels. */
+    fun isPlayStoreSearchControl(pkg: String, label: String): Boolean {
+        if (pkg != PLAY_STORE) return false
+        val text = norm(label).replace(Regex("""\s+"""), " ")
+        return Regex("""^(?:ara|arama|search)(?:\s+(?:yap|button|tab|sekme|sekmesi))?(?:\s*[,·]\s*(?:selected|seçili|(?:tab|sekme)\s+\d+(?:\s*(?:/|of|\/)\s*\d+)?))?$""").matches(text)
+    }
+    fun validStoreQuery(query: String): Boolean {
+        val q = query.trim()
+        return q.isNotBlank() && q.length <= 120 && !q.contains('@') &&
+            !Regex("""\d{5,}""").containsMatchIn(q) && !q.any { it.isISOControl() } &&
+            listOf("parola", "şifre", "password", "api key", "kart numarası", "telefon numarası").none { q.contains(it, true) }
+    }
     fun paymentScreen(texts: List<String>): Boolean = texts.any { t ->
         val value = norm(t)
         listOf("satın alma işlemini onayla", "ödemeyi onayla", "ödeme yöntemini seç", "ödeme yöntemi ekle",
