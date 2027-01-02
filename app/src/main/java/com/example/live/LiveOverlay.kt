@@ -6,15 +6,20 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.animation.OvershootInterpolator
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -35,7 +40,7 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         fun blocks(x: Float, y: Float): Boolean = bounds.contains(x.toInt(), y.toInt())
     }
 
-    private enum class IconKind { SILENT, MIC, STOP }
+    private enum class IconKind { SILENT, TEXT, MIC, STOP }
 
     private val wm = service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -126,6 +131,18 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
                         canvas.drawArc(rect, -48f, 96f, false, paint)
                     }
                 }
+                IconKind.TEXT -> {
+                    // Crisp rounded chat bubble with two short text lines
+                    paint.style = Paint.Style.STROKE
+                    rect.set(cx - s * 0.92f, cy - s * 0.72f, cx + s * 0.92f, cy + s * 0.56f)
+                    canvas.drawRoundRect(rect, s * 0.36f, s * 0.36f, paint)
+                    // Small tail notch
+                    canvas.drawLine(cx - s * 0.38f, cy + s * 0.56f, cx - s * 0.66f, cy + s * 0.94f, paint)
+                    canvas.drawLine(cx - s * 0.66f, cy + s * 0.94f, cx - s * 0.04f, cy + s * 0.56f, paint)
+                    // Writing lines inside
+                    canvas.drawLine(cx - s * 0.48f, cy - s * 0.24f, cx + s * 0.48f, cy - s * 0.24f, paint)
+                    canvas.drawLine(cx - s * 0.48f, cy + s * 0.14f, cx + s * 0.18f, cy + s * 0.14f, paint)
+                }
                 IconKind.MIC -> {
                     // Mic capsule
                     paint.style = Paint.Style.STROKE
@@ -159,11 +176,11 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         clipToPadding = false
     }
 
-    private val stageWidthPx = dp(148)
-    private val stageHeightPx = dp(136)
+    private val stageWidthPx = dp(152)
+    private val stageHeightPx = dp(152)
     private val orbSizePx = dp(82)
-    private val btnSizePx = dp(35)
-    private val orbitRadiusPx = dpf(54f)
+    private val btnSizePx = dp(33)
+    private val orbitRadiusPx = dpf(56f)
 
     private val orbStage = FrameLayout(service).apply {
         clipChildren = false
@@ -173,6 +190,9 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
     private val orb = LiveOrb(service)
     private val silentBtn = CircleIconButton(service, IconKind.SILENT).apply {
         contentDescription = "Sessiz mod: konuşmaz, altyazı ile yanıt verir"
+    }
+    private val textBtn = CircleIconButton(service, IconKind.TEXT).apply {
+        contentDescription = "Yazılı görev gönder"
     }
     private val micBtn = CircleIconButton(service, IconKind.MIC).apply {
         contentDescription = "Mikrofonu aç veya kapat"
@@ -280,6 +300,9 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
     }
 
     private var shown = false
+    private var composerShown = false
+    private var composerBackdrop: FrameLayout? = null
+    private var composerInput: EditText? = null
     private var buttonsOnLeft = false
     private var lastState = LiveUiState()
     private var hintText = ""
@@ -301,6 +324,7 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         val btnLp = { FrameLayout.LayoutParams(btnSizePx, btnSizePx).apply { gravity = Gravity.TOP or Gravity.START } }
         orbStage.addView(orb, orbLp)
         orbStage.addView(silentBtn, btnLp())
+        orbStage.addView(textBtn, btnLp())
         orbStage.addView(micBtn, btnLp())
         orbStage.addView(stopBtn, btnLp())
         layoutArc(onLeft = false, animate = false)
@@ -319,6 +343,11 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
             GeminiLiveService.toggleSilentMode()
             if (!lastState.silentMode) showHint("Sessiz mod • Konuşmak için yüze basılı tut", 3000L)
             else clearHint()
+        }
+        textBtn.setOnClickListener {
+            textBtn.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            bounce(textBtn)
+            if (composerShown) closeComposer() else openComposer()
         }
         micBtn.setOnClickListener {
             micBtn.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
@@ -438,7 +467,7 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
     }
 
     /**
-     * Positions the circular face orb and arranges the 3 aesthetic jewel buttons
+     * Positions the circular face orb and arranges the 4 aesthetic jewel buttons
      * smoothly along an outer arc hugging the face, auto-mirroring away from screen edges.
      */
     private fun layoutArc(onLeft: Boolean, animate: Boolean) {
@@ -448,9 +477,10 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         val targetOrbY = orbCy - orbSizePx / 2f
 
         val buttons = listOf(
-            silentBtn to -54.0,
-            micBtn to 0.0,
-            stopBtn to 54.0
+            silentBtn to -66.0,
+            textBtn to -22.0,
+            micBtn to 22.0,
+            stopBtn to 66.0
         )
 
         fun moveView(v: View, tx: Float, ty: Float) {
@@ -471,6 +501,178 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
             val bx = orbCx + (cos(rad) * orbitRadiusPx).toFloat() - btnSizePx / 2f
             val by = orbCy + (sin(rad) * orbitRadiusPx).toFloat() - btnSizePx / 2f
             moveView(btn, bx, by)
+        }
+    }
+
+    private fun styleTextButton() {
+        if (composerShown) {
+            textBtn.style(0xE60B2940.toInt(), 0xFF38BDF8.toInt(), 0xFFE0F2FE.toInt(), true)
+        } else {
+            textBtn.style(0xDE0F192D.toInt(), 0x557AA8FF, 0xFFE2E8F0.toInt(), false)
+        }
+    }
+
+    private fun openComposer() {
+        if (composerShown || !shown) return
+        val dm = android.util.DisplayMetrics()
+        @Suppress("DEPRECATION")
+        wm.defaultDisplay.getRealMetrics(dm)
+        val cardWidth = (dm.widthPixels - dp(40)).coerceIn(dp(230), dp(304))
+
+        val imm = service.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        val backdrop = object : FrameLayout(service) {
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                    closeComposer()
+                    return true
+                }
+                return super.dispatchKeyEvent(event)
+            }
+        }.apply {
+            setBackgroundColor(0x55050A14)
+            setOnClickListener { closeComposer() }
+        }
+
+        val card = LinearLayout(service).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = glassPill(0xF20B1324.toInt(), 0x885CAEFF.toInt(), 20)
+            isClickable = true
+            isFocusable = true
+        }
+
+        val header = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val title = textView(12.5f, 0xFF93C5FD.toInt()).apply {
+            text = "Görev yaz"
+            gravity = Gravity.START
+            setTypeface(typeface, Typeface.BOLD)
+        }
+        val closeX = textView(14f, 0xFF94A3B8.toInt()).apply {
+            text = "✕"
+            contentDescription = "Kapat"
+            setPadding(dp(10), dp(2), dp(4), dp(2))
+            setOnClickListener { closeComposer() }
+        }
+        header.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(closeX, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        val input = EditText(service).apply {
+            hint = "Örn: YouTube'da müzik aç"
+            setHintTextColor(0x8894A3B8.toInt())
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = glassPill(0xFF141F35.toInt(), 0x5560A5FA, 14)
+        }
+
+        val footer = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        val note = textView(10.5f, 0xFFFBBF24.toInt()).apply {
+            gravity = Gravity.START
+            text = if (lastState.control) "" else "Kontrol kapalı • yanıt verir"
+            visibility = if (lastState.control) View.INVISIBLE else View.VISIBLE
+        }
+        val sendBtn = textView(12.5f, 0xFFFFFFFF.toInt()).apply {
+            text = "Gönder"
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(dp(18), dp(8), dp(18), dp(8))
+            background = glassPill(0xFF0EA5E9.toInt(), 0x997DD3FC.toInt(), 16)
+        }
+
+        fun submit() {
+            val task = input.text?.toString()?.trim().orEmpty()
+            if (task.isBlank()) {
+                bounce(card)
+                return
+            }
+            sendBtn.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            runCatching { imm.hideSoftInputFromWindow(input.windowToken, 0) }
+            closeComposer()
+            bounce(orb)
+            GeminiLiveService.sendText(task)
+            if (lastState.silentMode) showHint("Görev gönderildi", 1800L)
+        }
+
+        input.setOnEditorActionListener { _, actionId, event ->
+            if (actionId == EditorInfo.IME_ACTION_SEND ||
+                (event != null && event.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
+            ) {
+                submit()
+                true
+            } else {
+                false
+            }
+        }
+        sendBtn.setOnClickListener { submit() }
+
+        footer.addView(note, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+        footer.addView(sendBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        card.addView(header, LinearLayout.LayoutParams(-1, -2))
+        card.addView(input, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        card.addView(footer, LinearLayout.LayoutParams(-1, -2))
+
+        val cardLp = FrameLayout.LayoutParams(cardWidth, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            gravity = Gravity.CENTER
+            bottomMargin = dp(24)
+        }
+        backdrop.addView(card, cardLp)
+
+        val composerParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.CENTER
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        }
+
+        if (runCatching { wm.addView(backdrop, composerParams) }.isFailure) return
+        composerBackdrop = backdrop
+        composerInput = input
+        composerShown = true
+        styleTextButton()
+
+        // Smooth pop-in animation and immediate keyboard focus
+        card.scaleX = 0.90f
+        card.scaleY = 0.90f
+        card.alpha = 0f
+        card.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(180)
+            .setInterpolator(OvershootInterpolator(1.2f)).start()
+
+        input.postDelayed({
+            if (composerShown && input.isAttachedToWindow) {
+                input.requestFocus()
+                runCatching { imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT) }
+            }
+        }, 60L)
+    }
+
+    private fun closeComposer() {
+        val backdrop = composerBackdrop
+        val input = composerInput
+        composerBackdrop = null
+        composerInput = null
+        composerShown = false
+        styleTextButton()
+        if (input != null) {
+            val imm = service.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            runCatching { imm.hideSoftInputFromWindow(input.windowToken, 0) }
+        }
+        if (backdrop != null) {
+            runCatching { wm.removeViewImmediate(backdrop) }
         }
     }
 
@@ -612,12 +814,14 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         lastState = state
         orb.react(state)
 
-        // Style the 3 radial glass jewel buttons to reflect live state.
+        // Style the 4 radial glass jewel buttons to reflect live state.
         if (state.silentMode) {
             silentBtn.style(0xE62E2311.toInt(), 0xFFFBBF24.toInt(), 0xFFFDE68A.toInt(), true)
         } else {
             silentBtn.style(0xDE0F192D.toInt(), 0x557AA8FF, 0xFFE2E8F0.toInt(), false)
         }
+
+        styleTextButton()
 
         if (state.pushToTalk) {
             micBtn.style(0xE60B2F26.toInt(), 0xFF34D399.toInt(), 0xFF6EE7B7.toInt(), true)
@@ -650,6 +854,7 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         holdRunnable = null
         mainHandler.removeCallbacks(clearHintRunnable)
         pttStarted = false
+        closeComposer()
         if (shown) runCatching { wm.removeViewImmediate(root) }
         shown = false
         LiveFinger.origin = null
