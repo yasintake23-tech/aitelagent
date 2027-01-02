@@ -31,6 +31,12 @@ import com.example.live.LiveKeyStore
 import com.example.live.LiveUpdater
 import com.example.live.StandbyWakeService
 import com.example.live.LivePreferences
+import com.example.live.LiveVoices
+import com.example.live.LiveMemoryStore
+import com.example.live.AssistantMemory
+import com.example.live.MemoryDirective
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import com.example.service.AiDeviceAccessibilityService
@@ -140,6 +146,7 @@ class MainActivity : ComponentActivity() {
 
                 val preferences = remember { com.example.live.LivePreferences(this@MainActivity) }
                 var assistantName by remember { mutableStateOf(preferences.name) }
+                var selectedVoice by remember { mutableStateOf(preferences.voice) }
                 var wakeEnabled by remember { mutableStateOf(preferences.wake) }
                 val standbyStatus by StandbyWakeService.status.collectAsState()
                 var standbyEnabled by remember { mutableStateOf(preferences.standby) }
@@ -307,6 +314,15 @@ class MainActivity : ComponentActivity() {
                             }
                             Text("Açıkken cihaz içi Türkçe konuşma tanıma gerekir. Adınla veya Hey buraya bak diyerek seslen.", fontSize = 12.sp)
                             HorizontalDivider()
+                            Text("Asistan sesi", fontWeight = FontWeight.Bold)
+                            Text("Ses değişikliği bir sonraki canlı oturumda uygulanır.", fontSize = 12.sp)
+                            LiveVoices.options.forEach { (voice, description) ->
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    RadioButton(selected = selectedVoice == voice, enabled = !state.active, onClick = { selectedVoice = voice; preferences.voice = voice })
+                                    Column { Text(voice, fontWeight = FontWeight.Medium); Text(description, fontSize = 12.sp) }
+                                }
+                            }
+                            HorizontalDivider()
                             Text("Arka planda uyandırma",fontWeight=FontWeight.Bold)
                             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                                 Text("Her zaman hazır ol",Modifier.weight(1f))
@@ -410,6 +426,7 @@ class MainActivity : ComponentActivity() {
                             }
                             Text("Açıkken yalnızca verdiğin görevdeki ücretsiz kurulum, indirme, mesaj gönderme ve normal cihaz eylemleri tekrar onay olmadan yürütülür. Ödeme, hassas veriler, silme ve Android'in zorunlu izinleri ayrı kalır. İstediğin an kapatabilirsin.", fontSize = 12.sp)
                         }
+                        "memory" -> MemoryControls(state.active)
                         "profile" -> ProfileControls(state.active) {
                             if (!hasKey) navigate("key")
                             else if (!state.active) { learnDevice = true; begin(true, true) }
@@ -615,3 +632,59 @@ class MainActivity : ComponentActivity() {
 
 
 
+
+@Composable
+private fun MemoryControls(active: Boolean) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val store = remember(context) { LiveMemoryStore(context) }
+    val scope = rememberCoroutineScope()
+    var memory by remember { mutableStateOf(AssistantMemory()) }
+    var ready by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+    var confirmReset by remember { mutableStateOf(false) }
+    LaunchedEffect(active) {
+        runCatching { withContext(Dispatchers.IO) { store.ensure() to store.mirror() } }
+            .onSuccess { (value, exported) -> memory=value; ready=true; message=if(exported) "Şifreli kopya güncel." else "Yerel hafıza hazır; Download kopyası oluşturulamadı." }
+            .onFailure { message="Hafıza okunamadı." }
+    }
+    fun edit(directive: MemoryDirective?) {
+        if (active || busy) return
+        busy=true
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val value=if(directive==null) store.reset() else store.update(directive)
+                    value to store.mirror()
+                }
+                memory=result.first
+                message=if(result.second) "Hafıza ve şifreli kopya güncellendi." else "Yerel hafıza güncel; Download kopyası yazılamadı."
+            } catch (e: CancellationException) { throw e }
+            catch (_:Exception) { message="Hafıza güncellenemedi." }
+            finally { busy=false }
+        }
+    }
+    Text("Kayıtlı hitap",fontWeight=FontWeight.Bold)
+    if(ready) Text(memory.address,fontSize=23.sp,fontWeight=FontWeight.SemiBold)
+    Text("Örnek: Bundan sonra bana Kaptan de. Her zaman kısa cevap ver.")
+    HorizontalDivider()
+    Text("Öğrenilen tercihler",fontWeight=FontWeight.Bold)
+    if(ready && memory.notes.isEmpty()) Text("Henüz kayıtlı tercih yok.")
+    memory.notes.forEach { note ->
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+            Text(note,Modifier.weight(1f))
+            TextButton(enabled=ready && !active && !busy,onClick={edit(MemoryDirective.Forget(note))}) { Text("Sil") }
+        }
+    }
+    HorizontalDivider()
+    Text("Şifreli hafıza",fontWeight=FontWeight.Bold)
+    Text(if(Build.VERSION.SDK_INT>=29) LiveMemoryStore.LOCATION else "Uygulamaya özel Downloads klasörü",fontSize=12.sp)
+    Text("Cihazdaki Android Keystore anahtarıyla şifrelenir. API anahtarı, parolalar ve sohbet kayıtları burada saklanmaz. Uygulama kaldırılırsa bu cihaz anahtarı silinebilir.",fontSize=12.sp)
+    if(message.isNotBlank()) Text(message,color=MaterialTheme.colorScheme.primary,fontSize=12.sp)
+    if(active) Text("Hafızayı düzenlemek için canlı oturumu durdur. Yeni tercihleri konuşurken de söyleyebilirsin.",fontSize=12.sp)
+    OutlinedButton(enabled=ready && !active && !busy,onClick={confirmReset=true}) { Text("Hafızayı sıfırla") }
+    if(confirmReset) AlertDialog(onDismissRequest={confirmReset=false},title={Text("Kalıcı hafızayı sıfırla?")},
+        text={Text("Öğrenilmiş tercihler silinecek ve hitap Patron olarak ayarlanacak.")},
+        confirmButton={TextButton(onClick={confirmReset=false;edit(null)}){Text("Sıfırla")}},
+        dismissButton={TextButton(onClick={confirmReset=false}){Text("Vazgeç")}})
+}

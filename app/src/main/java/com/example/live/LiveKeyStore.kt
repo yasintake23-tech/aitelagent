@@ -32,6 +32,9 @@ internal class LiveKeyStore(context: Context) {
         try { out.write(cipher.iv + cipher.doFinal(bytes)); file.finishWrite(out) }
         catch (e: Exception) { file.failWrite(out); throw e }
     }
+    fun encryptedLocal(id: String): ByteArray? = runCatching {
+        android.util.AtomicFile(java.io.File(directory, id)).readFully()
+    }.getOrNull()
     private val directory = context.noBackupFilesDir
     fun forget(id: String) = android.util.AtomicFile(java.io.File(directory, id)).delete()
     fun local(id: String): ByteArray? = runCatching {

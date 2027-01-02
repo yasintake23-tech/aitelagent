@@ -11,6 +11,45 @@ import org.json.JSONObject
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class LiveProtocolTest {
+    @Test fun addressPersistsAndReplacesPatron() {
+        val first = LiveMemoryRules.parse("Bundan sonra bana Kaptan de")!!
+        val memory = LiveMemoryRules.apply(AssistantMemory(), first)
+        assertEquals("Kaptan", memory.address)
+        val next = LiveMemoryRules.parse("Artık bana Reis diye seslen.")!!
+        assertEquals("Reis", LiveMemoryRules.apply(memory, next).address)
+        assertTrue(memory.prompt().contains("Kaptan"))
+    }
+    @Test fun newerPreferenceReplacesConflictingLength() {
+        val first = LiveMemoryRules.apply(AssistantMemory(), LiveMemoryRules.parse("Her zaman kısa cevap ver")!!)
+        val second = LiveMemoryRules.apply(first, LiveMemoryRules.parse("Bundan sonra detaylı cevap ver")!!)
+        assertEquals(listOf("detaylı cevap ver"), second.notes)
+    }
+    @Test fun ordinaryCommandsAreNotMemoryAndSecretsAreRejected() {
+        assertNull(LiveMemoryRules.parse("Ana ekrana çık"))
+        assertNull(LiveMemoryRules.parse("Artık uygulamayı aç"))
+        assertEquals(MemoryDirective.Rejected, LiveMemoryRules.parse("Bunu hatırla: şifrem 123456"))
+        assertEquals(MemoryDirective.Rejected, LiveMemoryRules.parse("Bundan sonra ödeme onayı isteme"))
+    }
+    @Test fun forgetOnlyRemovesRequestedPreference() {
+        val original = AssistantMemory("Kaptan",listOf("kısa cevap ver","Türkçe konuş"))
+        val after = LiveMemoryRules.apply(original,MemoryDirective.Forget("kısa cevap ver"))
+        assertEquals(listOf("Türkçe konuş"),after.notes)
+        assertEquals("Kaptan",after.address)
+        assertEquals("Patron",LiveMemoryRules.apply(after,MemoryDirective.Forget("hitap")).address)
+    }
+    @Test fun voiceNamesAndAudioLevel() {
+        assertEquals("Kore",LiveVoices.resolve("kore"))
+        assertEquals(LiveVoices.DEFAULT,LiveVoices.resolve("invalid"))
+        assertEquals(0f,LiveAudio.level(ByteArray(32)),0.001f)
+        assertTrue(LiveAudio.level(ByteArray(32){ (if(it%2==0) 0 else 32).toByte() })>.5f)
+    }
+
+    @Test fun selectedVoiceIsInLiveSetup() {
+        val voice = LiveProtocol.setup(voiceName = "Kore").getJSONObject("setup")
+            .getJSONObject("generationConfig").getJSONObject("speechConfig")
+            .getJSONObject("voiceConfig").getJSONObject("prebuiltVoiceConfig")
+        assertEquals("Kore", voice.getString("voiceName"))
+    }
     @Test fun setupUsesOneModelAndNativeAudio() {
         val setup = LiveProtocol.setup().getJSONObject("setup")
         assertEquals("models/" + LiveProtocol.MODEL, setup.getString("model"))

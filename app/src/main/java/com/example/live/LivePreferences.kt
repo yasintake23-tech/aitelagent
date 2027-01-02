@@ -7,6 +7,9 @@ internal class LivePreferences(context: Context) {
     var name: String
         get() = prefs.getString("name", "Erneys") ?: "Erneys"
         set(value) { prefs.edit().putString("name", value.trim().take(32).ifBlank { "Erneys" }).apply() }
+    var voice: String
+        get() = LiveVoices.resolve(prefs.getString("voice", LiveVoices.DEFAULT).orEmpty())
+        set(value) { prefs.edit().putString("voice", LiveVoices.resolve(value)).apply() }
     var wake: Boolean
         get() = prefs.getBoolean("wake", false)
         set(value) { prefs.edit().putBoolean("wake", value).apply() }

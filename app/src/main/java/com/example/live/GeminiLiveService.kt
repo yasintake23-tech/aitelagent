@@ -71,6 +71,7 @@ class GeminiLiveService : Service() {
         val state = mutableState.asStateFlow()
         @Volatile private var instance: GeminiLiveService? = null
         internal fun audioOwner()=instance!=null
+        internal fun visualLevel(): Float = instance?.let { if (SystemClock.elapsedRealtime()-it.visualAudioAt < 220L) it.visualAudio else 0f } ?: 0f
         fun sendText(text: String) { instance?.sendPrompt(text) }
         fun toggleMicrophone() { instance?.toggleMic() }
         fun listenNow() { instance?.manualListen() }
@@ -203,6 +204,12 @@ class GeminiLiveService : Service() {
     private val stalls=LiveStallGuard()
     private var learnDevice = false
     private var profileInfo = ""
+    private var sessionVoice = LiveVoices.DEFAULT
+    private lateinit var memoryStore: LiveMemoryStore
+    @Volatile private var assistantMemory = AssistantMemory()
+    private var memoryNotice = ""
+    @Volatile private var visualAudio = 0f
+    @Volatile private var visualAudioAt = 0L
     private var apiKey = ""
     private var checkpoint = ""
     private val plan = LiveTaskPlan()
@@ -385,7 +392,7 @@ class GeminiLiveService : Service() {
         if (runDirectNavigation(command, previouslyActive)) return true
         if (!taskActive) responseWatch.begin(command, SystemClock.elapsedRealtime())
         pttAwaitingTranscriptUntil = 0L
-        mutableState.value = mutableState.value.copy(userText = command, assistantText = "", subtitle = "", phase = "Düşünüyor", status = "Komut alındı")
+        mutableState.value = mutableState.value.copy(userText = command, assistantText = "", subtitle = "", phase = "Düşünüyor", status = memoryNotice.ifBlank { "Komut alındı" })
         log("Sesli kullanıcı komutu görev akışına alındı")
         return false
     }
@@ -451,6 +458,35 @@ class GeminiLiveService : Service() {
         mutableState.value = mutableState.value.copy(phase = "Dinliyor", status = reason, remaining = 0, taskStep = "", planProgress="", failedAttempts=0, waitReason = "")
     }
     private fun acceptCommand(command: String) {
+        memoryNotice = ""
+        val directive = LiveMemoryRules.parse(command)
+        if (directive != null && ::memoryStore.isInitialized) {
+            memoryNotice = if (directive == MemoryDirective.Rejected) {
+                "Bu bilgi kalıcı hafızaya kaydedilmedi."
+            } else runCatching {
+                assistantMemory = memoryStore.update(directive)
+                scope.launch(Dispatchers.IO) {
+                    if (!memoryStore.mirror()) log("Hafıza Download kopyası güncellenemedi", "WARN")
+                }
+                log("Kullanıcı tercihi yerel hafızaya kaydedildi")
+                "Kalıcı hafıza güncellendi. Güncel hitap: " + assistantMemory.address
+            }.getOrElse {
+                log("Kalıcı hafıza yazılamadı", "WARN")
+                "Kalıcı hafıza kaydedilemedi."
+            }
+            // A preference update is not a new device task.
+            if (!taskActive || taskFinished) {
+                beginUserTurn(command)
+                taskActive = false
+                plan.start("", SystemClock.elapsedRealtime())
+            } else {
+                taskPaused = false
+                continuationJob?.cancel()
+                taskEpoch++
+            }
+            renderPlan()
+            return
+        }
         val now = SystemClock.elapsedRealtime()
         followUpUntil = 0L; responseWatch.clear(); captureDemandUntil = now + 8000L
         stalls.reset(); timedRecoveryAttempts = 0; lastTimedWorkAt = now
@@ -581,6 +617,8 @@ class GeminiLiveService : Service() {
             } else startForeground(61, notification)
             running = true
             preferences = LivePreferences(this)
+            sessionVoice = preferences.voice
+            memoryStore = LiveMemoryStore(this)
             wakeMode = preferences.wake || (preferences.standby && StandbyWakeService.available(this))
             idleSince=SystemClock.elapsedRealtime()
             StandbyWakeService.suspendForLive()
@@ -678,6 +716,8 @@ class GeminiLiveService : Service() {
             learnDevice = control && intent.getBooleanExtra("learn_device",false)
             scope.launch {
                 val memory = withContext(Dispatchers.IO) {
+                    runCatching { assistantMemory = memoryStore.ensure(); memoryStore.mirror() }
+                        .onFailure { log("Kalıcı hafıza açılamadı", "WARN") }
                     val vault = LiveKeyStore(this@GeminiLiveService)
                     if (learnDevice) runCatching {
                         val names = packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0)
@@ -727,7 +767,7 @@ class GeminiLiveService : Service() {
             .toHttpUrl().newBuilder().addQueryParameter("key", key).build()
         socket = client.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (running) webSocket.send(LiveProtocol.setup(mutableState.value.control, resumeHandle, preferences.name, profileInfo).toString()) else webSocket.cancel()
+                if (running) webSocket.send(LiveProtocol.setup(mutableState.value.control, resumeHandle, preferences.name, profileInfo + "\n" + assistantMemory.prompt(), sessionVoice).toString()) else webSocket.cancel()
             }
             override fun onMessage(webSocket: WebSocket, text: String) {
                 scope.launch { if (running && socket === webSocket) handle(text) }
@@ -768,6 +808,7 @@ class GeminiLiveService : Service() {
     }
     private fun continuationText(): String = if(awaitingBird) "Kuş izleme zamanlayıcısı etkin. Yerel kamera olayını sessizce bekle, await_camera kullan. Talimat: $userCommand" else """Kullanıcının özgün hedefi ve ek talimatları: $userCommand
         Son kullanıcı talimatı (öncelikli): $lastUserInstruction
+        ${assistantMemory.prompt()}
         Deneysel otonom: ${if (preferences.experimentalAutonomy) "Açık; yalnızca kullanıcı hedefindeki doğrulanmış ücretsiz indirme, yükleme ve mesaj gönderme araçça ön yetkilendirilebilir. Gerçek araç engellerini ve ödeme/Android güvenliğini aşma." else "Kapalı."}
         Rutin işlem ön izni: ${if (preferences.routineAutoApproval) "Açık; yalnızca yerel aracın yetkilendirdiği işlem otomatik gerçekleşir." else "Kapalı; araç isterse gerçek onay bekle."}
         Doğrulanmış ilerleme: $checkpoint
@@ -850,7 +891,7 @@ class GeminiLiveService : Service() {
         val previouslyActive = taskActive && !taskFinished
         acceptCommand(value)
         if (runDirectNavigation(value, previouslyActive)) return
-        mutableState.value = mutableState.value.copy(userText = value, assistantText = "", subtitle = "", phase = "Düşünüyor", status = if (taskActive) "Görev başlatılıyor…" else "Gemini düşünüyor…")
+        mutableState.value = mutableState.value.copy(userText = value, assistantText = "", subtitle = "", phase = "Düşünüyor", status = memoryNotice.ifBlank { if (taskActive) "Görev başlatılıyor…" else "Gemini düşünüyor…" })
         if (pttReMuteAfterTurn && silentMode && !pttActive) {
             pttReMuteAfterTurn = false
             muted = true
@@ -858,9 +899,14 @@ class GeminiLiveService : Service() {
             mutableState.value = mutableState.value.copy(mic = false)
         }
         newTurn = false
-        if (!taskActive) responseWatch.begin(value, SystemClock.elapsedRealtime())
-        if (!ready) { if (taskActive) resumePending = true else pendingPrompt = value; return }
-        if (!send(LiveProtocol.text(if (taskActive) continuationText() else value))) { if (!taskActive) pendingPrompt = value; reconnect("Kullanıcı komutu gönderilemedi") }
+        val outbound = if (memoryNotice.isNotBlank()) {
+            "Uygulamanın yerel kayıt sonucu: " + memoryNotice + "\n" + assistantMemory.prompt() +
+                "\nKullanıcının tercih isteğine kısa bir yanıt ver; bu tercih kendi başına cihaz eylemi değildir." +
+                if (taskActive) "\nMevcut görev ayrı olarak sürüyor: " + continuationText() else ""
+        } else if (taskActive) continuationText() else value
+        if (!taskActive) responseWatch.begin(outbound, SystemClock.elapsedRealtime())
+        if (!ready) { if (taskActive) resumePending = true else pendingPrompt = outbound; return }
+        if (!send(LiveProtocol.text(outbound))) { if (!taskActive) pendingPrompt = outbound; reconnect("Kullanıcı komutu gönderilemedi") }
     }
     private fun toggleSilent() {
         if (!running) return
@@ -1005,6 +1051,7 @@ class GeminiLiveService : Service() {
         val wasAudible = echoGuard()
         playbackGeneration.incrementAndGet()
         speechUntil = 0L
+        visualAudio = 0f; visualAudioAt = 0L
         echoGuardUntil = if (wasAudible) SystemClock.elapsedRealtime() + 300L else 0L
         while (audioQueue.tryReceive().isSuccess) { }
         runCatching { playback?.pause(); playback?.flush(); playback?.play() }
@@ -1404,7 +1451,10 @@ class GeminiLiveService : Service() {
                 while (offset < pcm.size && running && generation == playbackGeneration.get() && !wakeFocused && !speakerMuted) {
                     val written = runCatching { track.write(pcm, offset, pcm.size - offset, AudioTrack.WRITE_NON_BLOCKING) }.getOrDefault(-1)
                     if (written < 0) break
-                    if (written == 0) delay(12) else offset += written
+                    if (written == 0) delay(12) else {
+                        visualAudio = LiveAudio.level(pcm, offset, written); visualAudioAt = SystemClock.elapsedRealtime()
+                        offset += written
+                    }
                 }
             }
         }

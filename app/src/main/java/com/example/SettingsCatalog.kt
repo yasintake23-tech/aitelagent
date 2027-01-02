@@ -16,8 +16,9 @@ import androidx.compose.ui.unit.*
 private data class Entry(val id:String, val group:String, val title:String, val glyph:ImageVector, val tint:Color)
 
 private val catalog = listOf(
-    Entry("voice","Asistan","Ad ve seslenme",Icons.Default.Mic,Color(0xFF6366CE)),
-    Entry("profile","Asistan","Karakter ve hafıza",Icons.Default.Face,Color(0xFFB15695)),
+    Entry("voice","Asistan","Ad, ses ve uyandırma",Icons.Default.Mic,Color(0xFF6366CE)),
+    Entry("memory","Asistan","Kalıcı hafıza",Icons.Default.List,Color(0xFF248D9C)),
+    Entry("profile","Asistan","Karakter ve profil",Icons.Default.Face,Color(0xFFB15695)),
     Entry("session","Canlı kontrol","Oturum ve görevler",Icons.Default.PlayArrow,Color(0xFF168C83)),
     Entry("camera","Canlı kontrol","Kamera ve takip",Icons.Default.CameraAlt,Color(0xFF337FAF)),
     Entry("privacy","Canlı kontrol","Güvenlik ve izinler",Icons.Default.Lock,Color(0xFF347BDD)),
@@ -46,7 +47,7 @@ internal fun SettingsCatalog(page:String, name:String, active:Boolean, hasKey:Bo
                     OutlinedTextField(query,{query=it},Modifier.fillMaxWidth(),singleLine=true,
                         shape=RoundedCornerShape(20.dp), placeholder={ Text("Ayarlarda ara") },
                         leadingIcon={ Icon(Icons.Default.Search,null) })
-                    val info=mapOf("voice" to name, "profile" to "Kişilik, yüz ve cihaz belleği",
+                    val info=mapOf("voice" to name, "memory" to "Hitap ve öğrenilen tercihler", "profile" to "Kişilik, yüz ve cihaz belleği",
                         "session" to if(active) "Canlı · Kontroller ve yazılı komut" else "Ses ve ekran paylaşımı",
                         "camera" to "Ön ve arka kamera · Kuş takibi",
                         "privacy" to if(access) "Ben miyim? · Erişilebilirlik açık" else "Ben miyim? · Erişilebilirlik kapalı",
