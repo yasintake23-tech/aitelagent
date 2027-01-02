@@ -1452,7 +1452,7 @@ class GeminiLiveService : Service() {
         val manager = getSystemService(MediaProjectionManager::class.java)
         val p = manager.getMediaProjection(android.app.Activity.RESULT_OK, data) ?: error("projection")
         projection = p
-        val thread = HandlerThread("LuminaScreen").apply { start() }
+        val thread = HandlerThread("LuminaScreen", android.os.Process.THREAD_PRIORITY_BACKGROUND).apply { start() }
         captureThread = thread
         val handler = Handler(thread.looper)
         p.registerCallback(object : MediaProjection.Callback() {
@@ -1475,7 +1475,7 @@ class GeminiLiveService : Service() {
         @Suppress("DEPRECATION")
         (getSystemService(WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.getRealMetrics(dm)
         captureSize = dm.widthPixels to dm.heightPixels
-        val scale = minOf(1f, 1080f / maxOf(dm.widthPixels, dm.heightPixels))
+        val scale = minOf(1f, 768f / maxOf(dm.widthPixels, dm.heightPixels))
         val w = (dm.widthPixels * scale).toInt().coerceAtLeast(1)
         val h = (dm.heightPixels * scale).toInt().coerceAtLeast(1)
         val r = createReader(w, h, handler)
@@ -1483,6 +1483,16 @@ class GeminiLiveService : Service() {
         display = p.createVirtualDisplay("LuminaLive", w, h, dm.densityDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, r.surface, null, handler)
         projectionActive = true
+    }
+    private var reusableRaw: Bitmap? = null
+    private var reusableCrop: Bitmap? = null
+    private val reusableStream = ByteArrayOutputStream(65536)
+    private fun recycleCaptureBuffers() {
+        runCatching { reusableCrop?.takeIf { it !== reusableRaw }?.recycle() }
+        runCatching { reusableRaw?.recycle() }
+        reusableCrop = null
+        reusableRaw = null
+        reusableStream.reset()
     }
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
@@ -1497,12 +1507,13 @@ class GeminiLiveService : Service() {
     private fun resizeProjection(width: Int, height: Int) {
         val vd = display ?: return
         val thread = captureThread ?: return
-        val scale = minOf(1f, 1080f / maxOf(width, height))
+        val scale = minOf(1f, 768f / maxOf(width, height))
         val w = (width * scale).toInt().coerceAtLeast(1)
         val h = (height * scale).toInt().coerceAtLeast(1)
         if (reader?.width == w && reader?.height == h) return
         runCatching {
             val old = reader
+            recycleCaptureBuffers()
             val replacement = createReader(w, h, Handler(thread.looper))
             vd.resize(w, h, resources.displayMetrics.densityDpi)
             vd.surface = replacement.surface
@@ -1526,9 +1537,9 @@ class GeminiLiveService : Service() {
                                 canvas.drawRect(0f,0f,102f,26f,pen)
                                 pen.color=android.graphics.Color.WHITE
                                 canvas.drawText("CAMERA",6f,21f,pen)
-                                val out=ByteArrayOutputStream()
-                                labeled.compress(Bitmap.CompressFormat.JPEG,78,out)
-                                if(allowed() && send(LiveProtocol.media("video","image/jpeg",Base64.encodeToString(out.toByteArray(),Base64.NO_WRAP)))) {
+                                reusableStream.reset()
+                                labeled.compress(Bitmap.CompressFormat.JPEG,74,reusableStream)
+                                if(allowed() && send(LiveProtocol.media("video","image/jpeg",Base64.encodeToString(reusableStream.toByteArray(),Base64.NO_WRAP)))) {
                                     frameCount++
                                     lastCameraSend=now
                                 }
@@ -1537,16 +1548,31 @@ class GeminiLiveService : Service() {
                         }
                         val plane = image.planes[0]
                         val paddedWidth = plane.rowStride / plane.pixelStride
-                        val raw = Bitmap.createBitmap(paddedWidth, h, Bitmap.Config.ARGB_8888)
-                        try {
-                            raw.copyPixelsFromBuffer(plane.buffer)
-                            val cropped = Bitmap.createBitmap(raw, 0, 0, w, h)
-                            try {
-                                val stream = ByteArrayOutputStream()
-                                cropped.compress(Bitmap.CompressFormat.JPEG, 68, stream)
-                                if (allowed() && source === reader && send(LiveProtocol.media("video", "image/jpeg", Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP)))) { frameAt = now; frameCount++ }
-                            } finally { if (cropped !== raw) cropped.recycle() }
-                        } finally { raw.recycle() }
+                        val raw = reusableRaw?.takeIf { !it.isRecycled && it.width == paddedWidth && it.height == h }
+                            ?: Bitmap.createBitmap(paddedWidth, h, Bitmap.Config.ARGB_8888).also {
+                                reusableRaw?.takeIf { old -> !old.isRecycled }?.recycle()
+                                reusableRaw = it
+                            }
+                        plane.buffer.rewind()
+                        raw.copyPixelsFromBuffer(plane.buffer)
+                        val frame = if (paddedWidth == w) {
+                            raw
+                        } else {
+                            val crop = reusableCrop?.takeIf { !it.isRecycled && it !== raw && it.width == w && it.height == h }
+                                ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
+                                    reusableCrop?.takeIf { old -> old !== raw && !old.isRecycled }?.recycle()
+                                    reusableCrop = it
+                                }
+                            val canvas = android.graphics.Canvas(crop)
+                            canvas.drawBitmap(raw, 0f, 0f, null)
+                            crop
+                        }
+                        reusableStream.reset()
+                        frame.compress(Bitmap.CompressFormat.JPEG, 64, reusableStream)
+                        if (allowed() && source === reader && send(LiveProtocol.media("video", "image/jpeg", Base64.encodeToString(reusableStream.toByteArray(), Base64.NO_WRAP)))) {
+                            frameAt = now
+                            frameCount++
+                        }
                     }
                 }
             }, handler)
@@ -1574,6 +1600,7 @@ class GeminiLiveService : Service() {
         runCatching { audioRecord?.stop() }; runCatching { playback?.stop() }
         runCatching { playback?.release() }
         runCatching { display?.release() }; runCatching { reader?.close() }; runCatching { projection?.stop() }
+        recycleCaptureBuffers()
         captureThread?.quitSafely()
         client.dispatcher.executorService.shutdown()
         client.connectionPool.evictAll()

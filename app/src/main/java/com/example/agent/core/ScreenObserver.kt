@@ -36,15 +36,15 @@ object ScreenObserver {
         val editableList = mutableListOf<ScreenNodeData>()
         var count = 0
 
-        fun traverse(node: AccessibilityNodeInfo?) {
-            if (node == null) return
+        val maxNodes = 320
+        val maxDepth = 24
+
+        fun traverse(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || count >= maxNodes || depth > maxDepth) return
             count++
 
-            // Görünmeyen düğümleri filtrele
+            // Görünmeyen düğümleri ve alt ağaçlarını atla (Chrome DOM donmasını önler)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN && !node.isVisibleToUser) {
-                for (i in 0 until node.childCount) {
-                    traverse(node.getChild(i))
-                }
                 return
             }
 
@@ -59,7 +59,8 @@ object ScreenObserver {
             // Sıfır veya negatif alana sahip düğümleri atla
             if (bounds.width() <= 0 || bounds.height() <= 0) {
                 for (i in 0 until node.childCount) {
-                    traverse(node.getChild(i))
+                    if (count >= maxNodes) break
+                    traverse(node.getChild(i), depth + 1)
                 }
                 return
             }
@@ -101,11 +102,12 @@ object ScreenObserver {
             }
 
             for (i in 0 until node.childCount) {
-                traverse(node.getChild(i))
+                if (count >= maxNodes) break
+                traverse(node.getChild(i), depth + 1)
             }
         }
 
-        traverse(root)
+        traverse(root, 0)
 
         return ScreenSnapshot(
             packageName = root.packageName?.toString()?.takeIf { it.isNotBlank() } ?: currentPackage,

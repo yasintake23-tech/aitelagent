@@ -371,6 +371,27 @@ class MainActivity : ComponentActivity() {
                             OutlinedButton(onClick = { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
                                 Text("Erişilebilirlik ayarları")
                             }
+                            val powerManager = getSystemService(android.os.PowerManager::class.java)
+                            val ignoringBattery = powerManager?.isIgnoringBatteryOptimizations(packageName) == true
+                            Text(
+                                if (ignoringBattery) "Arka plan koruması açık (pil kısıtlaması yok)"
+                                else "Pil kısıtlaması aktif — Android arka planda yavaşlatabilir",
+                                fontSize = 12.sp
+                            )
+                            if (!ignoringBattery) {
+                                OutlinedButton(onClick = {
+                                    runCatching {
+                                        startActivity(
+                                            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                                                .setData(android.net.Uri.parse("package:" + packageName))
+                                        )
+                                    }.onFailure {
+                                        runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+                                    }
+                                }) {
+                                    Text("Pil kısıtlamasını kaldır")
+                                }
+                            }
                             TextButton(onClick = { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                                 android.net.Uri.parse("package:" + packageName))) }) { Text("Uygulama izinleri") }
                             HorizontalDivider()

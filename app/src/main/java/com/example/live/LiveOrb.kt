@@ -84,6 +84,13 @@ internal class LiveOrb(context: Context) : View(context) {
     // Cached circular glass shaders
     private var bgShader: RadialGradient? = null
     private var lastShaderKey = 0
+    private var compactDot = false
+
+    fun setCompact(compact: Boolean) {
+        if (compactDot == compact) return
+        compactDot = compact
+        invalidate()
+    }
 
     fun react(state: LiveUiState) {
         val next = reaction(state)
@@ -207,17 +214,42 @@ internal class LiveOrb(context: Context) : View(context) {
             else -> mode
         }
 
+        val t = (now % 600000L) / 1000f * speed
+        val accent = ringAccent(current)
+        val cx = w / 2f
+        val cy = h / 2f
+        val baseRadius = min(w, h) * 0.42f
+
+        if (compactDot) {
+            // Ultra-lightweight glowing pulsing dot while a task executes.
+            val dotR = min(w, h) * (0.28f + sin(t * 4.2f) * 0.03f)
+            paint.style = Paint.Style.FILL
+            paint.color = (accent and 0x00FFFFFF) or 0x3D000000
+            canvas.drawCircle(cx, cy, dotR * 1.52f, paint)
+            paint.color = 0xEE0B1324.toInt()
+            canvas.drawCircle(cx, cy, dotR * 1.15f, paint)
+            paint.color = accent
+            canvas.drawCircle(cx, cy, dotR * 0.62f, paint)
+            // Cute tiny pixel highlight on dot core
+            paint.color = 0xCCFFFFFF.toInt()
+            canvas.drawCircle(cx - dotR * 0.2f, cy - dotR * 0.2f, dotR * 0.18f, paint)
+            // Spinning mini arc around the dot
+            paint.style = Paint.Style.STROKE
+            paint.strokeCap = Paint.Cap.ROUND
+            paint.strokeWidth = dotR * 0.22f
+            paint.color = accent
+            arcRect.set(cx - dotR * 1.18f, cy - dotR * 1.18f, cx + dotR * 1.18f, cy + dotR * 1.18f)
+            canvas.drawArc(arcRect, t * 240f, 110f, false, paint)
+            postInvalidateDelayed(65L)
+            return
+        }
+
         if (now >= nextSaccadeAt) pickNextGaze(current, now)
         val lerp = (dt * (if (current == Reaction.WORK || pushToTalk) 10f else 6.5f)).coerceAtMost(1f)
         gazeX += (targetGazeX - gazeX) * lerp
         gazeY += (targetGazeY - gazeY) * lerp
         updateBlink(now, dt, current)
 
-        val t = (now % 600000L) / 1000f * speed
-        val accent = ringAccent(current)
-        val cx = w / 2f
-        val cy = h / 2f
-        val baseRadius = min(w, h) * 0.42f
         val breath = when {
             pushToTalk -> 1.045f + sin(t * 7.5f) * 0.024f
             current == Reaction.WIN -> 1.03f + abs(sin(t * 8f)) * 0.02f
@@ -293,9 +325,9 @@ internal class LiveOrb(context: Context) : View(context) {
 
         val delay = when {
             pushToTalk || current == Reaction.WORK || current == Reaction.TALK ||
-                current == Reaction.WIN || current == Reaction.ANGRY || subtitleActive -> 30L
-            current == Reaction.THINK || current == Reaction.CONFUSED -> 36L
-            else -> 46L
+                current == Reaction.WIN || current == Reaction.ANGRY || subtitleActive -> 38L
+            current == Reaction.THINK || current == Reaction.CONFUSED -> 46L
+            else -> 58L
         }
         postInvalidateDelayed(delay)
     }

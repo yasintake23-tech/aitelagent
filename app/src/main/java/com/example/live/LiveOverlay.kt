@@ -16,6 +16,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.animation.AccelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -313,6 +314,19 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         renderSubtitle(lastState)
     }
 
+    // Auto-shrink dot mode state
+    private val dotStagePx = dp(44)
+    private val dotOrbPx = dp(38)
+    private var shrunk = false
+    private var animatingShrink = false
+    private var manuallyExpanded = false
+    private val autoShrinkRunnable = Runnable {
+        if (shown && !shrunk && !composerShown && !pttStarted && isTaskBusy(lastState)) {
+            manuallyExpanded = false
+            shrinkToDot(animate = true)
+        }
+    }
+
     // Touch / drag / press-and-hold state
     private var pttStarted = false
     private var holdRunnable: Runnable? = null
@@ -343,16 +357,19 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
             GeminiLiveService.toggleSilentMode()
             if (!lastState.silentMode) showHint("Sessiz mod • Konuşmak için yüze basılı tut", 3000L)
             else clearHint()
+            resetAutoShrinkTimer()
         }
         textBtn.setOnClickListener {
             textBtn.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
             bounce(textBtn)
             if (composerShown) closeComposer() else openComposer()
+            resetAutoShrinkTimer()
         }
         micBtn.setOnClickListener {
             micBtn.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
             bounce(micBtn)
             GeminiLiveService.toggleMicrophone()
+            resetAutoShrinkTimer()
         }
         stopBtn.setOnClickListener {
             stopBtn.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
@@ -386,6 +403,8 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
                     holdRunnable?.let { mainHandler.removeCallbacks(it) }
                     val r = Runnable {
                         if (!dragged && shown) {
+                            if (shrunk) expandFromDot(userTriggered = true, animate = true)
+                            else resetAutoShrinkTimer()
                             pttStarted = true
                             orb.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                             orb.animate().cancel()
@@ -427,6 +446,7 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
                         orb.animate().scaleX(1f).scaleY(1f).setDuration(200)
                             .setInterpolator(OvershootInterpolator(1.4f)).start()
                         GeminiLiveService.pushToTalkEnd()
+                        resetAutoShrinkTimer()
                     } else if (dragged) {
                         val dm = android.util.DisplayMetrics()
                         @Suppress("DEPRECATION")
@@ -435,11 +455,16 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
                         val shouldFlipLeft = orbCenterOnScreen > dm.widthPixels * 0.55f
                         if (shouldFlipLeft != buttonsOnLeft) {
                             buttonsOnLeft = shouldFlipLeft
-                            layoutArc(onLeft = shouldFlipLeft, animate = true)
+                            if (!shrunk) layoutArc(onLeft = shouldFlipLeft, animate = true)
                         }
+                        if (!shrunk) resetAutoShrinkTimer()
                         root.post { measureBounds() }
+                    } else if (shrunk) {
+                        orb.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        expandFromDot(userTriggered = true, animate = true)
                     } else {
                         bounce(orb)
+                        resetAutoShrinkTimer()
                         if (lastState.silentMode) {
                             showHint("Konuşmak için yüze basılı tut", 2600L)
                         } else {
@@ -456,6 +481,7 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
                         orb.animate().cancel()
                         orb.animate().scaleX(1f).scaleY(1f).setDuration(180).start()
                         GeminiLiveService.pushToTalkEnd()
+                        resetAutoShrinkTimer()
                     }
                     true
                 }
@@ -674,6 +700,192 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         if (backdrop != null) {
             runCatching { wm.removeViewImmediate(backdrop) }
         }
+        resetAutoShrinkTimer()
+    }
+
+    private fun isTaskBusy(state: LiveUiState): Boolean =
+        state.approval.isBlank() && !state.pushToTalk && (
+            state.phase == "Uyguluyor" ||
+                state.phase == "Analiz" ||
+                (state.phase == "Düşünüyor" && (state.taskStep.isNotBlank() || state.planProgress.isNotBlank()))
+            )
+
+    private fun resetAutoShrinkTimer() {
+        mainHandler.removeCallbacks(autoShrinkRunnable)
+        if (shown && !shrunk && manuallyExpanded && !composerShown && !pttStarted && isTaskBusy(lastState)) {
+            mainHandler.postDelayed(autoShrinkRunnable, 5000L)
+        }
+    }
+
+    /**
+     * Smoothly spirals the 4 radial buttons into the orb and spins/shrinks the face
+     * into a tiny lightweight glowing dot so the underlying app stays wide open.
+     */
+    private fun shrinkToDot(animate: Boolean) {
+        if (shrunk || !shown) return
+        mainHandler.removeCallbacks(autoShrinkRunnable)
+        shrunk = true
+        animatingShrink = true
+
+        subtitleCard.visibility = View.GONE
+        badge.visibility = View.GONE
+
+        val orbCx = if (buttonsOnLeft) stageWidthPx - orbSizePx * 0.54f else orbSizePx * 0.54f
+        val orbCy = stageHeightPx * 0.5f
+        val buttons = listOf(silentBtn, textBtn, micBtn, stopBtn)
+
+        fun finishShrink() {
+            for (b in buttons) {
+                b.animate().cancel()
+                b.visibility = View.GONE
+                b.alpha = 1f
+                b.scaleX = 1f
+                b.scaleY = 1f
+                b.rotation = 0f
+            }
+            orb.animate().cancel()
+            orb.rotation = 0f
+            orb.scaleX = 1f
+            orb.scaleY = 1f
+            orb.setCompact(true)
+
+            val stageLp = orbStage.layoutParams
+            stageLp.width = dotStagePx
+            stageLp.height = dotStagePx
+            orbStage.layoutParams = stageLp
+
+            val orbLp = orb.layoutParams
+            orbLp.width = dotOrbPx
+            orbLp.height = dotOrbPx
+            orb.layoutParams = orbLp
+            orb.translationX = (dotStagePx - dotOrbPx) / 2f
+            orb.translationY = (dotStagePx - dotOrbPx) / 2f
+
+            if (shown) runCatching { wm.updateViewLayout(root, params) }
+            if (animate) {
+                orb.scaleX = 0.65f
+                orb.scaleY = 0.65f
+                orb.animate().scaleX(1f).scaleY(1f).setDuration(180)
+                    .setInterpolator(OvershootInterpolator(1.5f)).start()
+            }
+            animatingShrink = false
+            root.post { measureBounds() }
+        }
+
+        if (!animate) {
+            finishShrink()
+            return
+        }
+
+        // Spiral all 4 radial buttons inward toward the spinning orb center.
+        buttons.forEachIndexed { idx, b ->
+            b.animate().cancel()
+            b.animate()
+                .translationX(orbCx - btnSizePx / 2f)
+                .translationY(orbCy - btnSizePx / 2f)
+                .scaleX(0.15f)
+                .scaleY(0.15f)
+                .rotation(180f)
+                .alpha(0f)
+                .setStartDelay(idx * 20L)
+                .setDuration(240L)
+                .setInterpolator(AccelerateInterpolator(1.2f))
+                .start()
+        }
+
+        orb.animate().cancel()
+        orb.animate()
+            .rotationBy(360f)
+            .scaleX(0.36f)
+            .scaleY(0.36f)
+            .setDuration(300L)
+            .setInterpolator(AccelerateInterpolator(1.1f))
+            .withEndAction {
+                if (shrunk && shown) finishShrink()
+                else animatingShrink = false
+            }
+            .start()
+    }
+
+    /**
+     * Spins the tiny glowing dot back open into the full adorable pixel mascot
+     * and gracefully fans the 4 radial buttons back around its perimeter arc.
+     */
+    private fun expandFromDot(userTriggered: Boolean, animate: Boolean) {
+        if (!shrunk || !shown) return
+        mainHandler.removeCallbacks(autoShrinkRunnable)
+        shrunk = false
+        animatingShrink = true
+        manuallyExpanded = userTriggered && isTaskBusy(lastState)
+
+        val stageLp = orbStage.layoutParams
+        stageLp.width = stageWidthPx
+        stageLp.height = stageHeightPx
+        orbStage.layoutParams = stageLp
+
+        val orbLp = orb.layoutParams
+        orbLp.width = orbSizePx
+        orbLp.height = orbSizePx
+        orb.layoutParams = orbLp
+        orb.setCompact(false)
+
+        val buttons = listOf(silentBtn, textBtn, micBtn, stopBtn)
+        for (b in buttons) {
+            b.animate().cancel()
+            b.visibility = View.VISIBLE
+        }
+        layoutArc(onLeft = buttonsOnLeft, animate = false)
+
+        if (shown) runCatching { wm.updateViewLayout(root, params) }
+
+        if (animate) {
+            orb.animate().cancel()
+            orb.rotation = -360f
+            orb.scaleX = 0.36f
+            orb.scaleY = 0.36f
+            orb.animate()
+                .rotation(0f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(340L)
+                .setInterpolator(OvershootInterpolator(1.25f))
+                .withEndAction {
+                    animatingShrink = false
+                    root.post { measureBounds() }
+                }
+                .start()
+
+            buttons.forEachIndexed { idx, b ->
+                b.scaleX = 0.2f
+                b.scaleY = 0.2f
+                b.alpha = 0f
+                b.rotation = -160f
+                b.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .alpha(1f)
+                    .rotation(0f)
+                    .setStartDelay(idx * 35L)
+                    .setDuration(260L)
+                    .setInterpolator(OvershootInterpolator(1.2f))
+                    .start()
+            }
+        } else {
+            orb.rotation = 0f
+            orb.scaleX = 1f
+            orb.scaleY = 1f
+            for (b in buttons) {
+                b.scaleX = 1f; b.scaleY = 1f; b.alpha = 1f; b.rotation = 0f
+            }
+            animatingShrink = false
+            root.post { measureBounds() }
+        }
+
+        renderSubtitle(lastState)
+        if (lastState.remaining > 0 || lastState.planProgress.isNotBlank() || lastState.taskStep.isNotBlank()) {
+            badge.visibility = View.VISIBLE
+        }
+        if (manuallyExpanded) resetAutoShrinkTimer()
     }
 
     private fun showHint(text: String, durationMs: Long) {
@@ -735,6 +947,10 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
     }
 
     private fun renderSubtitle(state: LiveUiState) {
+        if (shrunk && state.approval.isBlank()) {
+            subtitleCard.visibility = View.GONE
+            return
+        }
         val now = SystemClock.elapsedRealtime()
         val hasHint = hintText.isNotBlank() && now < hintUntil
         val hasApproval = state.approval.isNotBlank()
@@ -839,11 +1055,25 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
             if (state.planProgress.isNotBlank()) add(state.planProgress)
             if (state.taskStep.isNotBlank()) add(state.taskStep)
         }
-        if (badgeParts.isNotEmpty()) {
+        if (badgeParts.isNotEmpty() && !shrunk) {
             setTextIfChanged(badge, badgeParts.joinToString(" • "))
             badge.visibility = View.VISIBLE
         } else {
             badge.visibility = View.GONE
+        }
+
+        // Auto-shrink into a tiny glowing dot while executing a task; spin back open when done.
+        val busy = isTaskBusy(state)
+        if (busy) {
+            if (!shrunk && !animatingShrink && !manuallyExpanded && !composerShown && !pttStarted) {
+                shrinkToDot(animate = true)
+            }
+        } else {
+            mainHandler.removeCallbacks(autoShrinkRunnable)
+            manuallyExpanded = false
+            if (shrunk && !animatingShrink) {
+                expandFromDot(userTriggered = false, animate = true)
+            }
         }
 
         renderSubtitle(state)
@@ -853,7 +1083,11 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         holdRunnable?.let { mainHandler.removeCallbacks(it) }
         holdRunnable = null
         mainHandler.removeCallbacks(clearHintRunnable)
+        mainHandler.removeCallbacks(autoShrinkRunnable)
         pttStarted = false
+        shrunk = false
+        animatingShrink = false
+        manuallyExpanded = false
         closeComposer()
         if (shown) runCatching { wm.removeViewImmediate(root) }
         shown = false

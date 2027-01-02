@@ -117,9 +117,14 @@ class AiDeviceAccessibilityService : AccessibilityService() {
         }
     }
 
+    @Volatile
+    private var lastSnapshotEventMs: Long = 0L
+    private var pendingSnapshotJob: Job? = null
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
 
+        val now = android.os.SystemClock.elapsedRealtime()
         lastAccessibilityEventTime = System.currentTimeMillis()
         layoutChangeSignal?.let {
             if (!it.isCompleted) {
@@ -129,12 +134,24 @@ class AiDeviceAccessibilityService : AccessibilityService() {
 
         val pkg = event.packageName?.toString() ?: ""
         val cls = event.className?.toString() ?: ""
-        if (pkg.isNotEmpty()) {
+        val windowChanged = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        if (pkg.isNotEmpty() && (windowChanged || _currentPackage.value.isEmpty())) {
             _currentPackage.value = pkg
             _currentActivity.value = cls
         }
 
-        updateLiveSnapshot()
+        // Only refresh passive snapshot when an agent is actually active or the window switched,
+        // and throttle aggressively so heavy apps like Chrome never stall on IPC tree walks.
+        val liveControl = com.example.live.GeminiLiveService.state.value.control
+        val activeAgent = _isAgentActive.value || liveControl
+        if (!windowChanged && !activeAgent) return
+        val minGapMs = if (activeAgent) 700L else 1200L
+        if (now - lastSnapshotEventMs < minGapMs || pendingSnapshotJob?.isActive == true) return
+        lastSnapshotEventMs = now
+        pendingSnapshotJob = serviceScope.launch(Dispatchers.Default) {
+            delay(if (windowChanged) 120L else 220L)
+            runCatching { updateLiveSnapshot() }
+        }
     }
 
     override fun onInterrupt() {
