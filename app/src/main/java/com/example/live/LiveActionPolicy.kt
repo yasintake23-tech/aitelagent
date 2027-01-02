@@ -11,11 +11,14 @@ internal object LiveActionPolicy {
     private fun norm(value: String) = value.trim().lowercase(Locale.ROOT).replace("\u0307", "").replace('ı', 'i')
     private val delete = setOf("sil", "delete", "çöp kutusuna taşı", "move to trash", "move to bin", "çöp kutusuna gönder", "kalıcı olarak sil", "delete permanently")
     private val install = setOf("yükle", "install", "güncelle", "update")
+    private val browsers = setOf("com.android.chrome", "com.sec.android.app.sbrowser", "org.mozilla.firefox", "com.microsoft.emmx", "com.brave.browser", "com.opera.browser", "com.android.browser")
+    private val download = setOf("indir", "download", "dosya indir", "download file")
     fun isGallery(pkg: String) = pkg in galleries
     fun approvalKind(pkg: String, label: String): String? = when {
         isGallery(pkg) && (delete.any { norm(it) == norm(label) } || Regex("""^(?:[0-9]+ (?:öğeyi|fotoğrafi|items?) sil|sil \([0-9]+\))$""").matches(norm(label))) -> "Fotoğraf silme"
         isWhatsApp(pkg) && norm(label) in setOf("gönder", "send", "mesaj gönder", "send message", "mesaji gönder", "send_message") -> "WhatsApp mesaj gönderme"
         pkg == PLAY_STORE && install.any { norm(it) == norm(label) } -> "Play Store uygulama yükleme/güncelleme"
+        pkg in browsers && download.any { norm(it) == norm(label) } -> "Tarayıcı dosya indirme"
         else -> null
     }
     fun mayAutoApprove(kind: String, instruction: String): Boolean = when (kind) {
@@ -23,6 +26,8 @@ internal object LiveActionPolicy {
         "WhatsApp mesaj gönderme" -> LiveIntent.explicitMessage(instruction)
         else -> false
     }
+    fun mayExperimentalAutoApprove(kind: String, instruction: String): Boolean =
+        mayAutoApprove(kind, instruction) || (kind == "Tarayıcı dosya indirme" && LiveIntent.explicitDownload(instruction))
     fun paymentScreen(texts: List<String>): Boolean = texts.any { t ->
         val value = norm(t)
         listOf("satın alma işlemini onayla", "ödemeyi onayla", "ödeme yöntemini seç", "ödeme yöntemi ekle",

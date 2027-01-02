@@ -15,11 +15,10 @@ internal class LiveStallGuard {
     fun timeout():Boolean = ++timeouts >= 2
 
     fun record(action:String, ok:Boolean, advanced:Boolean, changed:Boolean):Boolean {
-        if(advanced) { reset(); return false }
+        if(advanced || (ok && changed)) { reset(); return false }
         calls++
         if(!ok) errors++
         if(action==lastAction) repeats++ else { lastAction=action; repeats=1 }
-        if(ok && changed) { errors=0; timeouts=0 }
         return errors>=4 || calls>=24 || (!changed && repeats>=6)
     }
 }

@@ -82,20 +82,58 @@ internal class LiveTaskPlan {
             val t = command.lowercase(Locale("tr", "TR")).trim()
             return listOf("devam et", "devam edin", "sürdür", "kaldığın yerden", "kaldığın yerden devam", "biraz daha", "tekrar dene", "görevi uzat", "süreyi uzat").any { t.contains(it) }
         }
+        private val ones = listOf("bir", "iki", "üç", "dört", "beş", "altı", "yedi", "sekiz", "dokuz")
+        private val tens = listOf("on", "yirmi", "otuz", "kırk", "elli", "altmış", "yetmiş", "seksen", "doksan")
+        private val number = """(?:\d{1,3}|yarım|(?:${tens.joinToString("|")})(?:\s+(?:${ones.joinToString("|")}))?|${ones.joinToString("|")})"""
+        private val duration = Regex("""(?<![\p{L}\d])($number)\s*(dakika|dk|saniye|sn|saat)(?:lığında|lığına|liği|liğine|lık|lik|ya|ye)?(?![\p{L}\d])""")
+        private val contentLength = Regex("""(?:dakika|dk|saniye|sn|saat)\s*(?:uzunluğundaki|uzunluğunda|lık\s*(?:video|film|müzik|şarkı)|lik\s*(?:video|film|müzik|şarkı))""")
+        private val future = Regex("""(?:dakika|dk|saniye|sn|saat)\s+sonra\b""")
+        private fun numberValue(text: String): Double? {
+            text.toDoubleOrNull()?.let { return it }
+            if (text == "yarım") return 0.5
+            val words = text.split(Regex("""\s+"""))
+            var total = 0
+            for (word in words) {
+                val one = ones.indexOf(word)
+                val ten = tens.indexOf(word)
+                if (one >= 0) total += one + 1
+                else if (ten >= 0) total += (ten + 1) * 10
+                else return null
+            }
+            return total.toDouble()
+        }
+        /** Standalone duration or explicit duration modification, not a new action with a duration. */
+        fun timerOnly(command: String): Boolean {
+            val text = command.lowercase(Locale("tr", "TR")).trim()
+            if (durationSeconds(text) == null) return false
+            val rest = duration.replace(text, "").replace(Regex("""\b(?:ve|daha|süre|süreyi|uzat|ekle|artır|arttir|ayarla|yap|olsun|kalsın|boyunca|zamanlayıcı|kur)\b"""), "")
+            return rest.replace(Regex("""[\s,.!?;]"""), "").isEmpty()
+        }
         fun isTimerInstruction(command: String): Boolean {
             val text = command.lowercase(Locale("tr", "TR"))
-            if (Regex("""(?:dakika|dk|saniye|sn|saat)\s*(?:uzunluğundaki|uzunluğunda|lık video|lik video)""").containsMatchIn(text)) return false
-            return durationSeconds(text) != null && (isContinuation(text) ||
-                listOf("süre", "zamanlayıcı", "geri say", "boyunca", "daha", "bekle", "kur", "uzat", "ayarla", "dakikalığına", "saniyeliğine", "mesajlaş", "konuş", "çalış", "takip et", "izle", "kadraj", "gözle", "yap").any { text.contains(it) } ||
-                Regex("""^\s*(?:\d+|bir|iki|üç|dört|beş|altı|yedi|sekiz|dokuz|on|yirmi|otuz)\s*(?:dk|dakika|sn|saniye|saat)\s*[.!?]?\s*$""").matches(text))
+            if (contentLength.containsMatchIn(text) || future.containsMatchIn(text) ||
+                Regex("""\b(?:kaç|ne kadar)\s+(?:dakika|saniye|saat)\b""").containsMatchIn(text)) return false
+            return durationSeconds(text) != null && (timerOnly(text) || isContinuation(text) ||
+                listOf("süre", "zamanlayıcı", "geri say", "boyunca", "daha", "bekle", "kur", "uzat", "ayarla",
+                    "dakikalığına", "saniyeliğine", "mesajlaş", "konuş", "çalış", "takip et", "izle", "kadraj", "gözle",
+                    "yap", "kaydır", "oyna", "oynat", "ara", "yaz", "oku", "dinle", "cevap ver", "indir", "kontrol et", "tekrarla", "gez", "gönder").any { text.contains(it) })
         }
         fun durationSeconds(command: String): Long? {
             val text = command.lowercase(Locale("tr", "TR"))
-            val m = Regex("""\b(\d{1,3}|bir|iki|üç|dört|beş|altı|yedi|sekiz|dokuz|on|yirmi|otuz)\s*(dakika|dk|saniye|sn|saat)(?:lığında|lığına|liği|liğine|lık|lik|ya|ye)?\b""").find(text) ?: return null
-            val n = m.groupValues[1].toLongOrNull() ?: mapOf("bir" to 1L,"iki" to 2L,"üç" to 3L,"dört" to 4L,"beş" to 5L,"altı" to 6L,"yedi" to 7L,"sekiz" to 8L,"dokuz" to 9L,"on" to 10L,"yirmi" to 20L,"otuz" to 30L)[m.groupValues[1]] ?: return null
-            val unit = when(m.groupValues[2]) { "saat" -> 3600; "dakika", "dk" -> 60; else -> 1 }
-            return (n * unit).takeIf { it > 0 }?.coerceAtMost(8 * 3600L)
+            if (contentLength.containsMatchIn(text) || future.containsMatchIn(text)) return null
+            val matches = duration.findAll(text).toList()
+            val first = matches.firstOrNull() ?: return null
+            var seconds = 0.0
+            var lastEnd = first.range.first
+            for (match in matches) {
+                val between = text.substring(lastEnd, match.range.first)
+                if (between.isNotEmpty() && !Regex("""[\s,]*(?:ve\s+)?[\s,]*""").matches(between)) break
+                val n = numberValue(match.groupValues[1]) ?: break
+                val unit = when(match.groupValues[2]) { "saat" -> 3600; "dakika", "dk" -> 60; else -> 1 }
+                seconds += n * unit
+                lastEnd = match.range.last + 1
+            }
+            return seconds.toLong().takeIf { it > 0 }?.coerceAtMost(8 * 3600L)
         }
     }
 }
-

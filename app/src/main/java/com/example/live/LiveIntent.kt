@@ -18,6 +18,11 @@ internal object LiveIntent {
     fun replacesGoal(text: String): Boolean = listOf("bunun yerine", "önceki görevi bırak", "yeni görev:", "o görevi bırak", "öncekini iptal et").any { normal(text).contains(it) }
     private val negative = Regex("""(?:gönderme|mesaj atma|mesajlaşma|yazma|yükleme|indirme|güncelleme|kurma)(?:[\s,.!?]|$)|istemiyorum|yapma|sakın|vazgeç""")
     fun explicitInstall(text: String): Boolean = Regex("""(?:^|[\s,])(?:yükle|indir|güncelle|kur)(?:[\s,.!?]|$|(?:meni|manı|abilir|ebilir|ar|er|ır|ir|ur|ür|meyi|mayı|sene|sana))""").containsMatchIn(normal(text)) && !explanation.containsMatchIn(normal(text)) && !negative.containsMatchIn(normal(text)) && (!normal(text).contains("kur") || normal(text).contains("uygulama") || normal(text).contains("play store"))
+    fun explicitDownload(text: String): Boolean {
+        val t = normal(text)
+        return !explanation.containsMatchIn(t) && !negative.containsMatchIn(t) &&
+            Regex("""(?:^|[\s,;])indir(?:[\s,.!?;]|$|meni|mek|meyi|sene|ebilir)""").containsMatchIn(t)
+    }
     fun explicitMessage(text: String): Boolean {
         val t = normal(text)
         return !explanation.containsMatchIn(t) && !negative.containsMatchIn(t) && (listOf("mesaj gönder", "mesaj at", "mesajlaş", "cevap ver", "yanıt ver", "sohbet et").any { t.contains(it) } ||

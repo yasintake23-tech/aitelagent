@@ -23,7 +23,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 
-internal class LiveDeviceTools(private val context: Context, private val frameAt: () -> Long, private val frameSize: () -> Pair<Int, Int>?, private val autoApproval: (String) -> Boolean, private val enabled: () -> Boolean) {
+internal class LiveDeviceTools(private val context: Context, private val frameAt: () -> Long, private val frameSize: () -> Pair<Int, Int>?, private val autoApproval: (String) -> Boolean, private val experimentalDownloads: () -> Boolean = { false }, private val enabled: () -> Boolean) {
     private var observation: ScreenSnapshot? = null
     private var observationId = ""
     private var observedAt = 0L
@@ -40,9 +40,11 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
     private fun screenMatches(a: ScreenSnapshot, b: ScreenSnapshot) =
         a.packageName == b.packageName && a.activityName == b.activityName && a.texts == b.texts &&
             a.clickableNodes == b.clickableNodes && a.editableNodes == b.editableNodes
-    private fun approvalKind(pkg: String, node: ScreenNodeData): String? =
-        LiveActionPolicy.approvalKind(pkg, node.text) ?: LiveActionPolicy.approvalKind(pkg, node.contentDescription) ?:
-        (if (LiveActionPolicy.isWhatsApp(pkg) && node.isClickable) LiveActionPolicy.approvalKind(pkg, node.viewId) else null)
+    private fun approvalKind(pkg: String, node: ScreenNodeData): String? {
+        val kind = LiveActionPolicy.approvalKind(pkg, node.text) ?: LiveActionPolicy.approvalKind(pkg, node.contentDescription) ?:
+            (if (LiveActionPolicy.isWhatsApp(pkg) && node.isClickable) LiveActionPolicy.approvalKind(pkg, node.viewId) else null)
+        return if (kind == "Tarayıcı dosya indirme" && !experimentalDownloads()) null else kind
+    }
     private suspend fun requestApproval(node: ScreenNodeData, screen: ScreenSnapshot, kind: String): JSONObject {
         val details = screen.texts.filter { it.isNotBlank() }.take(8).joinToString(" • ").take(220)
         val draft = if (screen.packageName in setOf("com.whatsapp", "com.whatsapp.w4b")) screen.editableNodes.map { it.text }.filter { it.isNotBlank() }.joinToString(" ").take(250) else ""
@@ -50,7 +52,7 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
         val autoKey = "$kind:${fingerprint(screen)}"
         if (autoKey in uncertainAuto) return blocked("Önceki otomatik işlem kesin doğrulanmadı; tekrar etme. Sonucu kontrol et.")
         pending = Approval(node, screen, text, SystemClock.elapsedRealtime() + 90000)
-        if (autoApproval(kind) && !sensitive(screen)) {
+        if (autoApproval(kind) && !sensitive(screen) && !LiveActionPolicy.paymentScreen(screen.texts)) {
             com.example.data.security.AgentLogStore.record(context, "INFO", "GeminiLive", "Ön izin kapsamındaki işlem: $kind")
             // Reserve this exact action before dispatch, even if the connection drops mid-flight.
             uncertainAuto.add(autoKey)
@@ -69,7 +71,7 @@ internal class LiveDeviceTools(private val context: Context, private val frameAt
         if (!enabled() || SystemClock.elapsedRealtime() > action.expires) return@withContext blocked("Onay süresi doldu veya kontrol kapalı.")
         val svc = AiDeviceAccessibilityService.instance ?: return@withContext blocked("Erişilebilirlik kapalı.")
         val now = svc.inspectCurrentScreen()
-        if (sensitive(now) || !screenMatches(action.screen, now) ||
+        if (sensitive(now) || LiveActionPolicy.paymentScreen(now.texts) || !screenMatches(action.screen, now) ||
             approvalKind(now.packageName, action.node) == null)
             return@withContext blocked("Ekran değişti; işlem yapılmadı. Yeni onay iste.")
         val native = findLiveNode(svc.rootInActiveWindow, action.node)

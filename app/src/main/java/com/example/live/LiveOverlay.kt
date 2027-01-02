@@ -41,7 +41,7 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         fun blocks(x: Float, y: Float): Boolean = bounds.contains(x.toInt(), y.toInt())
     }
 
-    private enum class IconKind { SILENT, TEXT, MIC, STOP }
+    private enum class IconKind { SILENT, TEXT, MIC, STOP, MINIMIZE }
 
     private val wm = service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -159,6 +159,10 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
                         canvas.drawLine(cx - s * 0.84f, cy - s * 0.84f, cx + s * 0.84f, cy + s * 0.84f, paint)
                     }
                 }
+                IconKind.MINIMIZE -> {
+                    paint.style = Paint.Style.STROKE
+                    canvas.drawLine(cx - s * 0.82f, cy, cx + s * 0.82f, cy, paint)
+                }
                 IconKind.STOP -> {
                     paint.style = Paint.Style.STROKE
                     val k = s * 0.64f
@@ -200,6 +204,10 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
     }
     private val stopBtn = CircleIconButton(service, IconKind.STOP).apply {
         contentDescription = "Asistanı durdur"
+    }
+
+    private val minimizeBtn = CircleIconButton(service, IconKind.MINIMIZE).apply {
+        contentDescription = "Paneli küçült"
     }
 
     // Compact camera preview card (shown only when camera watch is active).
@@ -320,6 +328,7 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
     private var shrunk = false
     private var animatingShrink = false
     private var manuallyExpanded = false
+    private var manuallyMinimized = false
     private val autoShrinkRunnable = Runnable {
         if (shown && !shrunk && !composerShown && !pttStarted && isTaskBusy(lastState)) {
             manuallyExpanded = false
@@ -341,6 +350,7 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         orbStage.addView(textBtn, btnLp())
         orbStage.addView(micBtn, btnLp())
         orbStage.addView(stopBtn, btnLp())
+        orbStage.addView(minimizeBtn, btnLp())
         layoutArc(onLeft = false, animate = false)
 
         root.addView(orbStage, LinearLayout.LayoutParams(stageWidthPx, stageHeightPx))
@@ -370,6 +380,13 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
             bounce(micBtn)
             GeminiLiveService.toggleMicrophone()
             resetAutoShrinkTimer()
+        }
+        minimizeBtn.setOnClickListener {
+            if (lastState.approval.isNotBlank() || pttStarted || composerShown) return@setOnClickListener
+            minimizeBtn.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            manuallyMinimized = true
+            manuallyExpanded = false
+            shrinkToDot(animate = true)
         }
         stopBtn.setOnClickListener {
             stopBtn.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
@@ -503,10 +520,11 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         val targetOrbY = orbCy - orbSizePx / 2f
 
         val buttons = listOf(
-            silentBtn to -66.0,
-            textBtn to -22.0,
-            micBtn to 22.0,
-            stopBtn to 66.0
+            silentBtn to -78.0,
+            textBtn to -39.0,
+            minimizeBtn to 0.0,
+            micBtn to 39.0,
+            stopBtn to 78.0
         )
 
         fun moveView(v: View, tx: Float, ty: Float) {
@@ -728,11 +746,13 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         animatingShrink = true
 
         subtitleCard.visibility = View.GONE
-        badge.visibility = View.GONE
+        preview.visibility = View.GONE
+        vision.visibility = View.GONE
+        renderBadge(lastState)
 
         val orbCx = if (buttonsOnLeft) stageWidthPx - orbSizePx * 0.54f else orbSizePx * 0.54f
         val orbCy = stageHeightPx * 0.5f
-        val buttons = listOf(silentBtn, textBtn, micBtn, stopBtn)
+        val buttons = listOf(silentBtn, textBtn, minimizeBtn, micBtn, stopBtn)
 
         fun finishShrink() {
             for (b in buttons) {
@@ -769,6 +789,8 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
                     .setInterpolator(OvershootInterpolator(1.5f)).start()
             }
             animatingShrink = false
+            if (shown && lastState.approval.isNotBlank()) expandFromDot(userTriggered = false, animate = false)
+            else if (shown && !manuallyMinimized && !isTaskBusy(lastState)) expandFromDot(userTriggered = false, animate = false)
             root.post { measureBounds() }
         }
 
@@ -816,6 +838,7 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         mainHandler.removeCallbacks(autoShrinkRunnable)
         shrunk = false
         animatingShrink = true
+        if (userTriggered) manuallyMinimized = false
         manuallyExpanded = userTriggered && isTaskBusy(lastState)
 
         val stageLp = orbStage.layoutParams
@@ -829,7 +852,7 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         orb.layoutParams = orbLp
         orb.setCompact(false)
 
-        val buttons = listOf(silentBtn, textBtn, micBtn, stopBtn)
+        val buttons = listOf(silentBtn, textBtn, minimizeBtn, micBtn, stopBtn)
         for (b in buttons) {
             b.animate().cancel()
             b.visibility = View.VISIBLE
@@ -882,9 +905,9 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         }
 
         renderSubtitle(lastState)
-        if (lastState.remaining > 0 || lastState.planProgress.isNotBlank() || lastState.taskStep.isNotBlank()) {
-            badge.visibility = View.VISIBLE
-        }
+        renderBadge(lastState)
+        preview.visibility = if (preview.drawable != null) View.VISIBLE else View.GONE
+        vision.visibility = if (vision.text.isNotBlank()) View.VISIBLE else View.GONE
         if (manuallyExpanded) resetAutoShrinkTimer()
     }
 
@@ -907,13 +930,13 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         preview.setImageDrawable(null)
         preview.visibility = View.GONE
         vision.text = reason
-        vision.visibility = View.VISIBLE
+        vision.visibility = if (shrunk) View.GONE else View.VISIBLE
     }
 
     fun preview(frame: Bitmap, caption: String) {
-        preview.visibility = View.VISIBLE
+        preview.visibility = if (shrunk) View.GONE else View.VISIBLE
         preview.setImageBitmap(frame)
-        vision.visibility = View.VISIBLE
+        vision.visibility = if (shrunk) View.GONE else View.VISIBLE
         if (vision.text.toString() != caption) vision.text = caption
     }
 
@@ -1026,6 +1049,20 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         root.post { measureBounds() }
     }
 
+    private fun renderBadge(state: LiveUiState) {
+        val parts = buildList {
+            if (state.remaining > 0) add("%02d:%02d".format(state.remaining / 60, state.remaining % 60))
+            if (!shrunk) {
+                if (state.planProgress.isNotBlank()) add(state.planProgress)
+                if (state.taskStep.isNotBlank()) add(state.taskStep)
+            }
+        }
+        if (parts.isNotEmpty()) {
+            setTextIfChanged(badge, parts.joinToString(" • "))
+            badge.visibility = View.VISIBLE
+        } else badge.visibility = View.GONE
+    }
+
     fun update(state: LiveUiState) {
         lastState = state
         orb.react(state)
@@ -1049,18 +1086,7 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
 
         stopBtn.style(0xDE221319.toInt(), 0x99F87171.toInt(), 0xFFFCA5A5.toInt(), false)
 
-        // Compact timer/step chip
-        val badgeParts = buildList {
-            if (state.remaining > 0) add("%02d:%02d".format(state.remaining / 60, state.remaining % 60))
-            if (state.planProgress.isNotBlank()) add(state.planProgress)
-            if (state.taskStep.isNotBlank()) add(state.taskStep)
-        }
-        if (badgeParts.isNotEmpty() && !shrunk) {
-            setTextIfChanged(badge, badgeParts.joinToString(" • "))
-            badge.visibility = View.VISIBLE
-        } else {
-            badge.visibility = View.GONE
-        }
+        renderBadge(state)
 
         // Auto-shrink into a tiny glowing dot while executing a task; spin back open when done.
         val busy = isTaskBusy(state)
@@ -1071,7 +1097,10 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         } else {
             mainHandler.removeCallbacks(autoShrinkRunnable)
             manuallyExpanded = false
-            if (shrunk && !animatingShrink) {
+            if (manuallyMinimized && !shrunk && !animatingShrink && state.approval.isBlank() && !state.pushToTalk && !composerShown) {
+                shrinkToDot(animate = true)
+            }
+            if (shrunk && !animatingShrink && (!manuallyMinimized || state.approval.isNotBlank() || state.pushToTalk)) {
                 expandFromDot(userTriggered = false, animate = true)
             }
         }
@@ -1088,6 +1117,7 @@ internal class LiveOverlay(private val service: AiDeviceAccessibilityService) {
         shrunk = false
         animatingShrink = false
         manuallyExpanded = false
+        manuallyMinimized = false
         closeComposer()
         if (shown) runCatching { wm.removeViewImmediate(root) }
         shown = false

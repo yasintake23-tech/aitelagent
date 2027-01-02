@@ -151,6 +151,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 var routineAllowed by remember { mutableStateOf(preferences.routineAutoApproval) }
+                var experimentalAutonomy by remember { mutableStateOf(preferences.experimentalAutonomy) }
                 var showLogs by remember { mutableStateOf(false) }
                 val updateScope = rememberCoroutineScope()
                 var update by remember { mutableStateOf<LiveUpdater.Update?>(null) }
@@ -400,6 +401,14 @@ class MainActivity : ComponentActivity() {
                                 Switch(checked = routineAllowed, onCheckedChange = { routineAllowed = it; preferences.routineAutoApproval = it })
                             }
                             Text("Açıkken açıkça istediğin ücretsiz yükleme/güncelleme ve WhatsApp mesajları için tekrar onay sorulmaz. Silme, ödeme ve hassas ekranlar kapsam dışıdır.", fontSize = 12.sp)
+                            HorizontalDivider()
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Full otonom · Deneysel", Modifier.weight(1f), fontWeight = FontWeight.Bold)
+                                Switch(checked = experimentalAutonomy, onCheckedChange = {
+                                    experimentalAutonomy = it; preferences.experimentalAutonomy = it
+                                })
+                            }
+                            Text("Açıkken yalnızca verdiğin görevdeki ücretsiz kurulum, indirme, mesaj gönderme ve normal cihaz eylemleri tekrar onay olmadan yürütülür. Ödeme, hassas veriler, silme ve Android'in zorunlu izinleri ayrı kalır. İstediğin an kapatabilirsin.", fontSize = 12.sp)
                         }
                         "profile" -> ProfileControls(state.active) {
                             if (!hasKey) navigate("key")
